@@ -39,7 +39,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # - tzdata: so TZ works. nano: the editor IDrive opens for exclude lists.
 # - python3: runs docker/idrive-init.py.
 # - arm64 hosts run IDrive's 32-bit ARM build, which needs the armhf C library.
+# - apt-get upgrade: Debian security updates for the base image's own packages, which a new
+#   debian:trixie-slim only brings every few weeks.
 RUN apt-get update && \
+    apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl python3 tzdata \
         net-tools nano procps libpopt0 libexpat1 && \
