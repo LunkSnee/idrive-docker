@@ -264,6 +264,13 @@ docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.8.4 check --n
 docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7 -no-color
 ```
 
+Publishing: images always go to GHCR. For Docker Hub as well, set in the repository's Actions settings:
+
+- Secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token with Read, Write, Delete access).
+- Optional variables `DOCKERHUB_REPOSITORY` (the Docker Hub repository name; default: the GitHub repository name) and `DOCKERHUB_DESCRIPTION` (its short description, up to 100 characters; default: the GitHub repository description).
+
+The `Update Docker Hub Description` workflow copies this README to Docker Hub when it changes on `main`, or when run by hand.
+
 ## License
 
 The files in this repository are licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Published images also include the proprietary IDrive for Linux client downloaded during the build and subject to IDrive's terms.
