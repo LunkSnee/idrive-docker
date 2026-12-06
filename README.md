@@ -253,6 +253,8 @@ Run tests:
 ./tests/e2e-upgrade-test.sh idrive-docker:local
 ```
 
+Publishing: images always go to GHCR. To also push to Docker Hub, add the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with Read, Write, Delete access). Two optional repository variables set the Docker Hub repository: `DOCKERHUB_REPOSITORY` (its name; defaults to the GitHub repository name) and `DOCKERHUB_DESCRIPTION` (its short description, up to 100 characters; defaults to the GitHub repository description). The `Update Docker Hub Description` workflow copies this README to Docker Hub when it changes on `main`, or when run by hand.
+
 `tests/e2e-upgrade-test.sh` reads plain `IDRIVE_ACCOUNT`, `IDRIVE_PASSWORD`, and optional `IDRIVE_TOTP_SECRET` / `IDRIVE_ENCRYPTION_TYPE` / `IDRIVE_ENCRYPTION_KEY` from `.env` (or `$ENV_FILE`). **Use a separate test account:** each run creates an `E2E-Test-...` backup location and uploads small test files.
 
 Run the same static checks as the `Lint` workflow (only Docker needed):

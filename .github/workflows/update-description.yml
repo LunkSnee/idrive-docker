@@ -6,6 +6,7 @@ on:
     paths:
       - "README.md"
       - ".github/workflows/update-description.y*ml"
+  workflow_dispatch:
 
 jobs:
   dockerHubDescription:
@@ -38,5 +39,5 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ secrets.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }}
-          short-description: ${{ github.event.repository.description }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/${{ vars.DOCKERHUB_REPOSITORY || github.event.repository.name }}
+          short-description: ${{ vars.DOCKERHUB_DESCRIPTION || github.event.repository.description }}

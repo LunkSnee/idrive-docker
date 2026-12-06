@@ -341,10 +341,15 @@ jobs:
       - name: Sanitize Repository Name
         env:
           RAW_IMAGE_NAME: ${{ github.repository }}
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
         run: |
-          echo "IMAGE_LOWERCASE=$(echo "$RAW_IMAGE_NAME" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
-          # Bare repo name (no owner), used for the image title label.
-          echo "REPO_NAME=${RAW_IMAGE_NAME#*/}" >> "$GITHUB_ENV"
+          {
+            echo "IMAGE_LOWERCASE=$(echo "$RAW_IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+            # Bare repo name (no owner), used for the image title label.
+            echo "REPO_NAME=${RAW_IMAGE_NAME#*/}"
+            # Docker Hub repository name: the DOCKERHUB_REPOSITORY variable, else the GitHub repo name.
+            echo "DOCKERHUB_REPO=${DOCKERHUB_REPOSITORY:-${RAW_IMAGE_NAME#*/}}"
+          } >> "$GITHUB_ENV"
 
       - name: Check DockerHub Secrets
         id: check-secrets
@@ -399,7 +404,7 @@ jobs:
 
           # Append the DockerHub repository only if DockerHub secrets are present
           if [ "${{ steps.check-secrets.outputs.has_secrets }}" = "true" ]; then
-            REPOS="$REPOS $DOCKER_USER/$REPO_NAME"
+            REPOS="$REPOS $DOCKER_USER/$DOCKERHUB_REPO"
           fi
 
           TAGS=""
@@ -510,7 +515,7 @@ jobs:
           docker buildx imagetools create --tag "$GHCR_REPO:latest" "$GHCR_REPO:$TARGET"
           if [ "${{ steps.check-secrets.outputs.has_secrets }}" = "true" ]; then
             docker buildx imagetools create \
-              --tag "$DOCKER_USER/$REPO_NAME:latest" "$DOCKER_USER/$REPO_NAME:$TARGET"
+              --tag "$DOCKER_USER/$DOCKERHUB_REPO:latest" "$DOCKER_USER/$DOCKERHUB_REPO:$TARGET"
           fi
 
           echo "promoted=true" >> "$GITHUB_OUTPUT"
