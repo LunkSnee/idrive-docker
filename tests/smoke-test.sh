@@ -82,6 +82,14 @@ sleep 4
 logs_contain "$c" "anonymous Docker volume" || fail "no warning when the config is on an anonymous volume"
 docker rm -fv "$c" >/dev/null
 echo "[3b] Warning when the config folder is an anonymous volume, none on a named one"
+c="${RUN_ID}-readonly"
+CONTAINERS+=("$c")
+docker run -d --name "$c" --read-only --tmpfs /tmp --tmpfs /run -e TZ=Europe/Berlin "$IMAGE" >/dev/null
+sleep 4
+logs_contain "$c" "could not set /etc/localtime" || fail "no warning when /etc/localtime cannot be set"
+[ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "TZ on a read-only root file system stopped the container"
+docker rm -fv "$c" >/dev/null
+echo "[3c] TZ on a read-only root file system: a warning, and the container keeps running"
 c="${RUN_ID}-fresh"
 
 # 4. docker stop is a clean stop.
@@ -128,11 +136,12 @@ seed_account "$vol" 1 ACTIVE ',"UPTIME":{"VALUE":"1999-01-01 00:00"},"AUTOSOFTWA
 docker run --rm -v "$vol:/opt/IDriveForLinux/idriveIt" --entrypoint bash "$IMAGE" -c '
 v=/opt/IDriveForLinux/idriveIt; printf 1 > $v/inst.track; printf 3.16.0 > $v/cache/version
 printf 3.16.0 > $v/cache/.updateVersionInfo; printf 99999 > $v/user_profile/root/idrivecron.lock'
-docker run -d --name "$c" -e TZ=America/New_York -v "$vol:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
+docker run -d --name "$c" -e TZ=:America/New_York -v "$vol:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
 sleep 8
 docker exec -e EXPECT_VER="$ver" "$c" bash -c '
 set -euo pipefail
 v=/opt/IDriveForLinux/idriveIt
+tz=$(env -u TZ date +%Z); [ "$tz" = EST ] || [ "$tz" = EDT ]   # TZ with glibc'"'"'s leading colon
 [ ! -e $v/inst.track ] && [ ! -e $v/cache/.updateVersionInfo ]
 [ "$(cat $v/cache/version)" = "$EXPECT_VER" ]
 [ "$(cat $v/user_profile/root/idrivecron.lock 2>/dev/null)" != 99999 ]
@@ -179,6 +188,8 @@ mkdir -p "$l"
 job() { printf "[SUMMARY:]\nFiles considered for backup : 10\nFiles backed up now : 0\nFiles failed to backup : %s\n" "$3" > "$l/$1_$2"; }
 job 1795000001 Failure_Scheduled 5; job 1795000002 Failure_Scheduled 5; job 1795000003 Failure_Manual 5
 job 1795000004 Failure_Scheduled -2; job 1795000005 Failure_Scheduled 5; job 1795000006 Running_Scheduled 0
+# IDrive can list more after the summary (such as missing files): the count is still found.
+seq -f "/source/1/gone/file-%g.txt" 4000 >> "$l/1795000004_Failure_Scheduled"
 idrive-init.py healthcheck                          # newest three: 05, 04 (negative count: it worked), 02
 job 1795000007 Failure_Scheduled 5; job 1795000008 Failure_Scheduled 5
 out=$(idrive-init.py healthcheck 2>&1) && exit 1

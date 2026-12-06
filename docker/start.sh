@@ -12,12 +12,14 @@ echo "Initializing IDrive container..."
 # 0. Time zone for every process. IDrive starts its continuous-backup services (file watcher,
 #    database writer, CDP client and server) without the container's TZ, so they fall back to
 #    /etc/localtime, which is UTC in the image; point it at TZ so their log lines use local time.
+#    TZ=:Europe/Berlin (glibc's leading colon) names the same zone. Neither a POSIX rule such as
+#    EST5EDT,M3.2.0,M11.1.0 nor a read-only /etc can be applied; that is only a warning.
 if [ -n "${TZ:-}" ]; then
-    if [ -f "/usr/share/zoneinfo/$TZ" ]; then
-        ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
-        echo "$TZ" > /etc/timezone
-    else
-        echo "WARNING: unknown time zone TZ=$TZ; IDrive's services use UTC." >&2
+    zone=${TZ#:}
+    if [ ! -f "/usr/share/zoneinfo/$zone" ]; then
+        echo "WARNING: TZ=$TZ is not a time zone name such as Europe/Berlin; IDrive's services use UTC." >&2
+    elif ! { ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime && echo "$zone" > /etc/timezone; } 2>/dev/null; then
+        echo "WARNING: could not set /etc/localtime for TZ=$TZ (read-only file system?); IDrive's services use UTC." >&2
     fi
 fi
 

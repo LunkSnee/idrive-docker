@@ -5,10 +5,17 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 VERSION_URL="https://www.idrivedownloads.com/downloads/linux/download-for-linux/version-linux.js"
 
 # Extract the script version and its (cache-busted) download URL. idrive-fetch.sh retries when
-# IDrive's server answers with something else, and reports what came back.
+# IDrive's server answers with something else, and reports what came back. When the server did
+# not answer (idrive-fetch.sh exit 2), unreachable=true tells the workflow it may try again
+# tomorrow; any other failure means the version file changed and this script needs updating.
 RAW_FILE=$(mktemp)
 trap 'rm -f "$RAW_FILE"' EXIT
-"$(dirname "$0")/idrive-fetch.sh" "$VERSION_URL" "$RAW_FILE" linuxScriptVersion
+rc=0
+"$(dirname "$0")/idrive-fetch.sh" "$VERSION_URL" "$RAW_FILE" linuxScriptVersion || rc=$?
+if [ "$rc" = 2 ]; then
+  echo "unreachable=true" >> "$GITHUB_OUTPUT"
+fi
+[ "$rc" = 0 ] || exit "$rc"
 RAW=$(cat "$RAW_FILE")
 VERSION=$(echo "$RAW" | grep -oP 'var\s+linuxScriptVersion\s*=\s*"Version\s+\K[0-9.]+(?=")' || true)
 URL=$(echo "$RAW" | grep -oP "var\s+linuxScriptPackageURL\s*=\s*'\K[^']+(?=')" || true)

@@ -545,15 +545,26 @@ def failed_scheduled_backups(pdir: str) -> str:
 
 
 def negative_failed_count(path: str) -> bool:
-    """True when the job log's [SUMMARY:] reports a negative "Files failed" count. Only the end of
-    the log is read: the summary is last, and a failed job's log can be long."""
+    """True when the job log's [SUMMARY:] reports a negative "Files failed" count. A failed job's
+    log can be long, so it is read from the end, in growing pieces, back to its last [SUMMARY
+    (IDrive can list more, such as missing files, after it); without one, the whole log."""
     try:
         with open(path, "rb") as fh:
-            fh.seek(max(os.path.getsize(path) - 65536, 0))
-            tail = fh.read().decode("utf-8", errors="replace")
+            start = fh.seek(0, os.SEEK_END)
+            text, step = b"", 65536
+            while start > 0:
+                step = min(step, start)
+                start -= step
+                fh.seek(start)
+                text = fh.read(step) + text
+                summary = text.rfind(b"[SUMMARY")
+                if summary != -1:
+                    text = text[summary:]
+                    break
+                step *= 2
     except OSError:
         return False
-    m = re.search(r"^Files failed to [^:\n]+\s*:\s*(-?[\d,]+)", tail, re.M)
+    m = re.search(r"^Files failed to [^:\n]+\s*:\s*(-?[\d,]+)", text.decode("utf-8", errors="replace"), re.M)
     return bool(m) and int(m.group(1).replace(",", "")) < 0
 
 
