@@ -343,12 +343,12 @@ jobs:
           RAW_IMAGE_NAME: ${{ github.repository }}
           DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
         run: |
+          name=${RAW_IMAGE_NAME#*/}   # bare repo name (no owner), for the image title label
           {
             echo "IMAGE_LOWERCASE=$(echo "$RAW_IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
-            # Bare repo name (no owner), used for the image title label.
-            echo "REPO_NAME=${RAW_IMAGE_NAME#*/}"
+            echo "REPO_NAME=$name"
             # Docker Hub repository name: the DOCKERHUB_REPOSITORY variable, else the GitHub repo name.
-            echo "DOCKERHUB_REPO=${DOCKERHUB_REPOSITORY:-${RAW_IMAGE_NAME#*/}}"
+            echo "DOCKERHUB_REPO=${DOCKERHUB_REPOSITORY:-$name}"
           } >> "$GITHUB_ENV"
 
       - name: Check DockerHub Secrets
