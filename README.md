@@ -4,6 +4,8 @@ Runs the [IDrive for Linux](https://www.idrive.com/online-backup-linux) backup c
 
 GitHub: https://github.com/LunkSnee/idrive-docker
 
+Image: `ghcr.io/lunksnee/idrive-docker` (GHCR) or `lunksnee/idrive-backup-client` (Docker Hub). Both are the same image with the same tags; the examples below use GHCR.
+
 On top of the plain IDrive client, this image:
 
 - **Stays logged in across restarts, host reboots and image upgrades.** IDrive logs itself out when it thinks the machine changed; the container updates the state IDrive checks before it starts.
@@ -77,7 +79,7 @@ docker run -d --name idrive --hostname idrive-backup --restart unless-stopped \
 
 ## Which image tag to use
 
-Images are published to GHCR (`ghcr.io/lunksnee/idrive-docker`) and Docker Hub (when configured). Thanks to @araines for the IDrive version tagging pattern.
+Images are published with the same tags to GHCR (`ghcr.io/lunksnee/idrive-docker`) and Docker Hub (`lunksnee/idrive-backup-client`). Thanks to @araines for the IDrive version tagging pattern.
 
 | Tag | Moves? | Use it when |
 |-----|--------|-------------|
@@ -85,7 +87,7 @@ Images are published to GHCR (`ghcr.io/lunksnee/idrive-docker`) and Docker Hub (
 | `3.17.1` (`<version>`) | To the newest `-r<N>` build of that IDrive version | You want image fixes without changing IDrive versions. |
 | `latest` | To a new IDrive version once it has been public for 7 days | You want new IDrive versions automatically, after a short wait. |
 
-Every build gets an immutable `<version>-r<N>` tag (starting at `r1` per IDrive version) and a matching [GitHub Release](../../releases) explaining why it was built. Version tags publish as soon as a new IDrive release builds; `:latest` waits `LATEST_MIN_AGE_DAYS` (7 by default, set in [`.github/workflows/build-and-publish.yml`](.github/workflows/build-and-publish.yml)) so a broken release does not reach `:latest` users on day one.
+Every build gets an immutable `<version>-r<N>` tag (starting at `r1` per IDrive version) and a matching [GitHub Release](https://github.com/LunkSnee/idrive-docker/releases) explaining why it was built. Version tags publish as soon as a new IDrive release builds; `:latest` waits `LATEST_MIN_AGE_DAYS` (7 by default, set in [`.github/workflows/build-and-publish.yml`](.github/workflows/build-and-publish.yml)) so a broken release does not reach `:latest` users on day one.
 
 ## Everyday commands
 

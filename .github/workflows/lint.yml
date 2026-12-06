@@ -32,3 +32,13 @@ jobs:
 
       - name: GitHub workflows (actionlint)
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7 -no-color
+
+      # The README is also the Docker Hub description, which is cut off silently past 25,000 bytes.
+      - name: README fits on Docker Hub
+        run: |
+          size=$(wc -c < README.md)
+          echo "README.md: $size of 25000 bytes"
+          if [ "$size" -gt 25000 ]; then
+            echo "::error file=README.md::README.md is $size bytes; Docker Hub keeps only the first 25000."
+            exit 1
+          fi
