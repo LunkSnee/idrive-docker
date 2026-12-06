@@ -85,7 +85,7 @@ echo "[3b] Warning when the config folder is an anonymous volume, none on a name
 c="${RUN_ID}-readonly"
 CONTAINERS+=("$c")
 docker run -d --name "$c" --read-only --tmpfs /tmp --tmpfs /run -e TZ=Europe/Berlin "$IMAGE" >/dev/null
-sleep 4
+for _ in $(seq 1 20); do logs_contain "$c" "Starting IDrive CRON service" && break; sleep 0.5; done
 logs_contain "$c" "could not set /etc/localtime" || fail "no warning when /etc/localtime cannot be set"
 [ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "TZ on a read-only root file system stopped the container"
 docker rm -fv "$c" >/dev/null

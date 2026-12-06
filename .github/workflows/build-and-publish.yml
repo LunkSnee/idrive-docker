@@ -55,9 +55,9 @@ env:
   # to be bad would sail through once it aged past the threshold. Space-separated,
   # e.g. "3.21.0 3.22.0". Commas do NOT work -- the value is split on whitespace.
   BLOCKED_VERSIONS: ""
-  # IDrive's servers sometimes refuse GitHub's runners for a while. The daily run waits this many
-  # days for IDrive's version file to answer again before it fails. Keep it below 7: GitHub
-  # removes cache entries (which record the last answer) after 7 days without use.
+  # Days the daily run tolerates IDrive's version file not answering before it fails (see
+  # "Resolve iDrive release"). Keep it below 7: GitHub removes the cache entries that record
+  # the last answer after 7 days without use.
   VERSION_UNREACHABLE_DAYS: 3
 
 jobs:
@@ -101,8 +101,7 @@ jobs:
         continue-on-error: true
         run: ./scripts/version.sh
 
-      # When IDrive's version file last answered, from the newest cache entry the step "Record
-      # that IDrive's version file answered" saved (on main; nothing is downloaded).
+      # When IDrive's version file last answered: the newest record saved below (nothing is downloaded).
       - name: Look up when IDrive's version file last answered
         id: last-answer
         if: steps.version.outputs.unreachable == 'true' && github.event_name == 'schedule'
@@ -137,6 +136,7 @@ jobs:
               echo "installer_key=idrive-installer-$VERSION-$(printf '%s' "$URL" | sha256sum | cut -c1-16)"
               echo "answered_at=$(date -u +%s)"
             } >> "$GITHUB_OUTPUT"
+            mkdir -p .idrive-version-answered && date -u > .idrive-version-answered/answered
           elif [ -n "$REQUESTED" ]; then
             echo "::warning::IDrive's version file could not be read; the rollback goes ahead without it."
             echo "unreachable=true" >> "$GITHUB_OUTPUT"
@@ -148,10 +148,10 @@ jobs:
             echo "fallback=true" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT" = schedule ]; then
             last=${LAST_ANSWER_KEY#idrive-version-answered-}
-            case "$last" in ''|*[!0-9]*) last=0 ;; esac
-            days=$(( ($(date -u +%s) - last) / 86400 ))
+            days=$(( ($(date -u +%s) - ${last:-0}) / 86400 ))
             if [ "$days" -ge "$VERSION_UNREACHABLE_DAYS" ]; then
-              if [ "$last" = 0 ]; then since="in the last 7 days (no record of an answer)"; else since="since $(date -u -d "@$last" '+%Y-%m-%d %H:%M UTC')"; fi
+              since="in the last 7 days (no record of an answer)"
+              [ -n "$last" ] && since="since $(date -u -d "@$last" '+%Y-%m-%d %H:%M UTC')"
               echo "::error::IDrive's version file has not answered $since, so new IDrive releases, base image updates and :latest promotions are on hold. Check the step 'Get iDrive version'."
               exit 1
             fi
@@ -164,10 +164,6 @@ jobs:
 
       # Record the answer for the daily run's check above: a tiny cache entry whose key holds the time.
       - name: Record that IDrive's version file answered
-        if: steps.resolve.outputs.answered_at != '' && github.ref == 'refs/heads/main'
-        run: mkdir -p .idrive-version-answered && date -u > .idrive-version-answered/answered
-
-      - name: Save the record of IDrive's answer
         if: steps.resolve.outputs.answered_at != '' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
