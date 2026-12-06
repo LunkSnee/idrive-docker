@@ -108,7 +108,7 @@ All settings are optional environment variables. With Compose, put them in `.env
 
 | Variable | Default | What it does |
 |----------|---------|--------------|
-| `TZ` | `Etc/UTC` | Time zone for IDrive's logs and backup schedule. Keep it consistent across restarts. |
+| `TZ` | `Etc/UTC` | Time zone for IDrive's logs and backup schedule: a zone name such as `Europe/Berlin`. Keep it consistent across restarts. |
 | `IDRIVE_LOG_LEVEL` | `info` | Trace log verbosity in `docker logs`: `full`, `info`, or `summary` (see [Logs](#logs)). |
 | `IDRIVE_ACCOUNT_FILE` / `IDRIVE_ACCOUNT` | unset | IDrive login (email or username). Turns on automated login. |
 | `IDRIVE_PASSWORD_FILE` / `IDRIVE_PASSWORD` | unset | Password for that account. |

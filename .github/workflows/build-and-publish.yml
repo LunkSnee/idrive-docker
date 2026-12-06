@@ -55,6 +55,10 @@ env:
   # to be bad would sail through once it aged past the threshold. Space-separated,
   # e.g. "3.21.0 3.22.0". Commas do NOT work -- the value is split on whitespace.
   BLOCKED_VERSIONS: ""
+  # Days the daily run tolerates IDrive's version file not answering before it fails (see
+  # "Resolve iDrive release"). Keep it below 7: GitHub removes the cache entries that record
+  # the last answer after 7 days without use.
+  VERSION_UNREACHABLE_DAYS: 3
 
 jobs:
   decide:
@@ -97,35 +101,74 @@ jobs:
         continue-on-error: true
         run: ./scripts/version.sh
 
+      # When IDrive's version file last answered: the newest record saved below (nothing is downloaded).
+      - name: Look up when IDrive's version file last answered
+        id: last-answer
+        if: steps.version.outputs.unreachable == 'true' && github.event_name == 'schedule'
+        uses: actions/cache/restore@v6
+        with:
+          path: .idrive-version-answered
+          key: idrive-version-answered-lookup
+          restore-keys: idrive-version-answered-
+          lookup-only: true
+
       # IDrive's servers sometimes refuse GitHub's runners. When the version file does not
-      # answer, a pull request is tested with the newest installer in the cache, the daily run
-      # and a :latest rollback go ahead without it (nothing is built), and a push or manual
-      # build fails, as publishing needs the current release.
+      # answer, a pull request is tested with the newest installer in the cache, a :latest
+      # rollback goes ahead without it, the daily run builds nothing (and fails once it has not
+      # answered for VERSION_UNREACHABLE_DAYS), and a push or manual build fails, as publishing
+      # needs the current release. When it answers in an unexpected way (IDrive moved or
+      # changed it), every run but a rollback fails: scripts/version.sh needs updating.
       - name: Resolve iDrive release
         id: resolve
         env:
           OUTCOME: ${{ steps.version.outcome }}
+          UNREACHABLE: ${{ steps.version.outputs.unreachable }}
           EVENT: ${{ github.event_name }}
           REQUESTED: ${{ inputs.promote_version }}
           VERSION: ${{ steps.version.outputs.idrive_version }}
           URL: ${{ steps.version.outputs.idrive_URL }}
+          LAST_ANSWER_KEY: ${{ steps.last-answer.outputs.cache-matched-key }}
         run: |
           if [ "$OUTCOME" = success ]; then
             {
               echo "idrive_version=$VERSION"
               # One cache entry per release: IDrive's link changes with every release.
               echo "installer_key=idrive-installer-$VERSION-$(printf '%s' "$URL" | sha256sum | cut -c1-16)"
+              echo "answered_at=$(date -u +%s)"
             } >> "$GITHUB_OUTPUT"
+            mkdir -p .idrive-version-answered && date -u > .idrive-version-answered/answered
+          elif [ -n "$REQUESTED" ]; then
+            echo "::warning::IDrive's version file could not be read; the rollback goes ahead without it."
+            echo "unreachable=true" >> "$GITHUB_OUTPUT"
+          elif [ "$UNREACHABLE" != true ]; then
+            echo "::error::IDrive's version file answered, but not as expected (see the step 'Get iDrive version'); scripts/version.sh needs updating."
+            exit 1
           elif [ "$EVENT" = pull_request ]; then
             echo "::warning::IDrive's version file did not answer; testing with the newest cached installer."
             echo "fallback=true" >> "$GITHUB_OUTPUT"
-          elif [ "$EVENT" = schedule ] || [ -n "$REQUESTED" ]; then
-            echo "::warning::IDrive's version file did not answer; nothing is built in this run."
+          elif [ "$EVENT" = schedule ]; then
+            last=${LAST_ANSWER_KEY#idrive-version-answered-}
+            days=$(( ($(date -u +%s) - ${last:-0}) / 86400 ))
+            if [ "$days" -ge "$VERSION_UNREACHABLE_DAYS" ]; then
+              since="in the last 7 days (no record of an answer)"
+              [ -n "$last" ] && since="since $(date -u -d "@$last" '+%Y-%m-%d %H:%M UTC')"
+              echo "::error::IDrive's version file has not answered $since, so new IDrive releases, base image updates and :latest promotions are on hold. Check the step 'Get iDrive version'."
+              exit 1
+            fi
+            echo "::warning::IDrive's version file did not answer; nothing is built in this run (it last answered $days day(s) ago; this run fails after $VERSION_UNREACHABLE_DAYS)."
             echo "unreachable=true" >> "$GITHUB_OUTPUT"
           else
             echo "::error::IDrive's version file did not answer; run this workflow again later."
             exit 1
           fi
+
+      # Record the answer for the daily run's check above: a tiny cache entry whose key holds the time.
+      - name: Record that IDrive's version file answered
+        if: steps.resolve.outputs.answered_at != '' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: .idrive-version-answered
+          key: idrive-version-answered-${{ steps.resolve.outputs.answered_at }}
 
       - name: Login to Github Packages (GHCR)
         if: github.event_name != 'pull_request'
@@ -179,7 +222,7 @@ jobs:
       - name: Check for new iDrive version
         if: github.event_name != 'push' && github.event_name != 'pull_request' && steps.check-image.outputs.exists == 'true'
         id: check-version
-        uses: tyriis/docker-image-tag-exists@e73c8fdfab85076cdcf2ce4b443181fae2153675 # v2026.6.0
+        uses: tyriis/docker-image-tag-exists@69596c596b35a2a003b94440b4d997c737d18ccb # v3.0.1
         with:
           registry: ${{ env.REGISTRY }}
           repository: ${{ env.IMAGE_LOWERCASE }}

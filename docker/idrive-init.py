@@ -28,6 +28,7 @@ import glob
 import hashlib
 import hmac
 import json
+import mmap
 import os
 import pty
 import re
@@ -544,16 +545,27 @@ def failed_scheduled_backups(pdir: str) -> str:
     return os.path.basename(newest[0][2])
 
 
-def negative_failed_count(path: str) -> bool:
-    """True when the job log's [SUMMARY:] reports a negative "Files failed" count. Only the end of
-    the log is read: the summary is last, and a failed job's log can be long."""
+FILES_FAILED_RE = re.compile(r"^Files failed to [^:\n]+\s*:\s*(-?[\d,]+)", re.M)
+
+
+def job_log_summary(path: str) -> str:
+    """The job log's last [SUMMARY:] block, or "" without one. IDrive can list more (such as
+    missing files) after it, and a failed job's log can be long: mmap finds it from the end
+    without reading the rest."""
     try:
         with open(path, "rb") as fh:
-            fh.seek(max(os.path.getsize(path) - 65536, 0))
-            tail = fh.read().decode("utf-8", errors="replace")
-    except OSError:
-        return False
-    m = re.search(r"^Files failed to [^:\n]+\s*:\s*(-?[\d,]+)", tail, re.M)
+            if os.fstat(fh.fileno()).st_size == 0:
+                return ""
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                start = m.rfind(b"[SUMMARY")
+                return m[start : start + 8192].decode("utf-8", errors="replace") if start != -1 else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def negative_failed_count(path: str) -> bool:
+    """True when the job log's [SUMMARY:] reports a negative "Files failed" count."""
+    m = FILES_FAILED_RE.search(job_log_summary(path))
     return bool(m) and int(m.group(1).replace(",", "")) < 0
 
 
@@ -1543,7 +1555,7 @@ def summarize_job_log(path: str) -> str:
     job_type = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", job_type)
     with open(path, encoding="utf-8", errors="replace") as fh:
         text = fh.read()
-    summary = text[max(text.find("[SUMMARY"), 0):]
+    summary = job_log_summary(path)
 
     def num(pattern: str) -> str | None:
         m = re.search(pattern, summary, re.M)
@@ -1551,7 +1563,7 @@ def summarize_job_log(path: str) -> str:
 
     considered = num(r"^Files considered for [^:\n]+\s*:\s*([\d,]+)")
     done_m = re.search(r"^Files (\w+(?: \w+)?) now\s*:\s*([\d,]+)(?:.*?\[Size of [^:\]]*:\s*([^\]]+)\])?", summary, re.M)
-    failed_m = re.search(r"^Files failed to [^:\n]+\s*:\s*(-?[\d,]+)", summary, re.M)
+    failed_m = FILES_FAILED_RE.search(summary)
     failed = int(failed_m.group(1).replace(",", "")) if failed_m else None
     missing_m = re.search(r"Total number of file\(s\) Missing\s*:\s*([\d,]+)", text)
     end_m = re.search(r"^[A-Za-z][A-Za-z ]* End Time\s*:\s*(.+?)\s*$", summary, re.M)
