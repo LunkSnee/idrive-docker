@@ -344,6 +344,27 @@ def mounts_at_or_below(path: str) -> list[str]:
     return [p for p in points if p == path or p.startswith(path + "/")]
 
 
+def check_hidden_mounts() -> None:
+    """Refuse a mount inside the config volume that the volume itself hides.
+
+    Docker sorts mounts by the depth of the path as written. A second volume at
+    /root/.config/idrive ends up inside the config volume through the image's link, but counts as
+    equally deep, so either can come first. When the config volume comes last it covers the
+    other one, and the account in it seems to be gone, on some starts only."""
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
+        mounts = [line.split()[:5] for line in fh]
+    base_ids = {m[0] for m in mounts if m[4] == BASE_DIR}
+    if not base_ids:
+        return
+    inside = {m[0] for m in mounts if m[4] == BASE_DIR or m[4].startswith(BASE_DIR + "/")}
+    for mount_id, parent_id, _, _, path in mounts:
+        if mount_id not in base_ids and mount_id in inside and parent_id not in inside:
+            raise UnsafeToStartError(
+                f"the mount at {path} is hidden by the config volume, because Docker mounted that one later. In your "
+                f"docker run command or compose file, change its path from /root/.config/... to {path}, or remove it."
+            )
+
+
 def ensure_config_root() -> None:
     """Make sure ~/.config of root, where IDrive 3.18 saves everything, is on the config volume.
 
@@ -773,6 +794,7 @@ def cmd_prepare(quiet: bool = False) -> int:
         return 1
     # 0. IDrive's config folder: on the volume, usable, and holding the data of older versions.
     try:
+        check_hidden_mounts()
         check_root_ownership()
         ensure_config_root()
         migrated = migrate_legacy_layout()

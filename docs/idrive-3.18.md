@@ -103,6 +103,7 @@ Starting IDrive in these cases could lose the settings or silently run no backup
 | Message | What to do |
 |---|---|
 | `... cannot be given to root` or `belong to user ... whatever the container does` | The config folder is on storage that does not keep root as owner, such as an SMB share or NFS with `root_squash`. Use a named volume or a local folder and copy the contents there. To keep the folder where it is, stay on 3.17.3. |
+| `... is hidden by the config volume` | A second volume is mounted at `/root/.config/idrive`. It is not needed. To keep it, mount it at `/opt/IDriveForLinux/idriveIt/.config/idrive` instead. |
 | `... is not writable` | Mount the config volume without `:ro`. Backup sources stay read-only. |
 | `... is a separate mount` or `is a link` | `user_profile`, the account folder or its settings were mounted on their own. Put its contents in the folder mounted at `/opt/IDriveForLinux/idriveIt` and mount only that. |
 | `... encrypted with another machine ID` | Remove the mount of `/etc/machine-id`; the image then uses the right ID from the volume. |

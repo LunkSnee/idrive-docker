@@ -331,9 +331,9 @@ case_damaged_login() {
 case_nested_mount() {
     seed "$OLD"
     docker volume create "$NAME-cfg" >/dev/null
-    start new -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new
+    start new -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; account_ok new
     docker rm -f "$NAME-new" >/dev/null
-    start new2 -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new2
+    start new2 -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; account_ok new2
 }
 
 # The same, killed while copying or deleting: never lose the data or prefer a partial copy.
@@ -342,10 +342,30 @@ case_nested_interrupted() {
     in_volume "mkdir user_profile/root/testuser/Backup/many; cd user_profile/root/testuser/Backup/many; seq 1 20000 | xargs touch; head -c 200000000 /dev/zero > big"
     docker volume create "$NAME-cfg" >/dev/null
     local d; for d in 0.6 0.8 1.0 1.2 1.5 1.8 2.1 2.5; do
-        start "k$d" -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; sleep "$d"; docker rm -f "$NAME-k$d" >/dev/null
+        start "k$d" -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; sleep "$d"; docker rm -f "$NAME-k$d" >/dev/null
     done
-    start new -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new
+    start new -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; account_ok new
     docker exec "$NAME-new" sh -c "cd /root/.config/idrive/testuser/Backup/many && [ \$(ls | wc -l) = 20001 ] && [ \$(stat -c %s big) = 200000000 ] && [ ! -e $V/.copied-to-3.18 ]" || fail "files lost"
+}
+
+# The same volume given by its path through the image's link: Docker may mount it before the config
+# volume, which then hides it. The account is there or the container refuses; it never seems gone.
+case_nested_mount_by_link() {
+    seed "$OLD"
+    docker volume create "$NAME-cfg" >/dev/null
+    local i order n=0
+    start setup -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; account_ok setup
+    docker rm -f "$NAME-setup" >/dev/null
+    for i in 1 2 3 4 5 6; do
+        order=(-v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive")
+        [ $((i % 2)) = 0 ] || order=(-v "$NAME-cfg:/root/.config/idrive" -v "$NAME:$V")
+        start "l$i" "${order[@]}" "$IMAGE"
+        for _ in $(seq 1 60); do running "l$i" || break; ! logged "l$i" "Polling for auth" || break; sleep 1; done
+        if running "l$i"; then account_ok "l$i"; else refuses "l$i" "is hidden by the config volume"; n=$((n + 1)); fi
+        docker rm -f "$NAME-l$i" >/dev/null
+    done
+    echo "hidden in $n of 6 starts"
+    start last -v "$NAME:$V" -v "$NAME-cfg:$V/.config/idrive" "$IMAGE"; account_ok last
 }
 
 # Something mounted over /root that hides the image's link: root gets another home folder. (An
@@ -406,13 +426,13 @@ for img in "${OLD_IMAGES[@]}"; do docker image inspect "$img" >/dev/null 2>&1 ||
 echo "=== Upgrading to $IMAGE ==="
 for img in "${OLD_IMAGES[@]}"; do run "from_${img##*:}" case_version "$img"; done
 for c in interrupted interrupted_steps rollback old_image_in_between other_owner cannot_own read_only_volume split_mounts inner_mounts inner_mount_new_path nested_interrupted \
-         never_set_up damaged_login disk_full nested_mount root_mounted read_only_root machine_id; do
+         never_set_up damaged_login disk_full nested_mount nested_mount_by_link root_mounted read_only_root machine_id; do
     run "$c" "case_$c"
 done
 wait
 failed=0
 for n in "${names[@]}"; do
-    if [ -e "$LOGDIR/$n.ok" ]; then echo "ok    $n"; else echo "FAIL  $n"; sed 's/^/      /' "$LOGDIR/$n.log"; failed=1; fi
+    if [ -e "$LOGDIR/$n.ok" ]; then echo "ok    $n$(sed -n "s/^hidden in/: &/p" "$LOGDIR/$n.log")"; else echo "FAIL  $n"; sed 's/^/      /' "$LOGDIR/$n.log"; failed=1; fi
 done
 [ "$failed" = 0 ] || exit 1
 echo "PASS: upgrade test for $IMAGE"
