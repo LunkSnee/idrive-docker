@@ -119,6 +119,11 @@ _timed_out = False  # a decrypt was cut short to stay within the deadline
 # ---------------------------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------------------------
+# IDrive's commands take about a second, but far longer on a small or busy machine. Giving up
+# would start IDrive unprepared, so only a hang should reach this limit.
+SLOW_HOST_TIMEOUT_S = 300
+
+
 def run_cmd(
     args: list[str], timeout: int = 30, input_text: str | None = None, cwd: str | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -151,7 +156,7 @@ def get_idrive_version() -> str:
             cached = fh.read().strip()
         if cached:
             return cached
-    res = run_cmd([IDRIVE_BIN, "--version"], timeout=15)
+    res = run_cmd([IDRIVE_BIN, "--version"], timeout=SLOW_HOST_TIMEOUT_S)
     if res.returncode != 0 or not res.stdout.strip():
         raise RuntimeError(f"Failed to query idrive --version (rc={res.returncode})")
     return res.stdout.strip()
@@ -198,7 +203,7 @@ def decrypt_json_file(path: str) -> tuple[Any | None, bool]:
 
         with secure_temp_dir() as tdir:
             tmp_path = os.path.join(tdir, "dec.json")
-            timeout = _cmd_timeout(30)
+            timeout = _cmd_timeout(SLOW_HOST_TIMEOUT_S)
             if timeout < 1:
                 saw_timeout = True
                 break
@@ -235,7 +240,7 @@ def encrypt_json_file_atomic(path: str, data: Any, force_plaintext: bool = False
                 with open(plain_path, "rb") as src, open(stage_path, "wb") as dst:
                     dst.write(src.read())
             else:
-                res = run_cmd([IDRIVE_BIN, "--utilities", "ENCRYPT", plain_path, stage_path], timeout=30)
+                res = run_cmd([IDRIVE_BIN, "--utilities", "ENCRYPT", plain_path, stage_path], timeout=SLOW_HOST_TIMEOUT_S)
                 if res.returncode != 0 or not os.path.isfile(stage_path) or os.path.getsize(stage_path) == 0:
                     raise RuntimeError(f"Failed to encrypt {path}")
         os.chmod(stage_path, orig_mode)
@@ -668,7 +673,7 @@ def finish_migration() -> None:
     """Let IDrive update the paths saved inside its settings, and check that it reads them.
     With no older data left, its migration command only does that."""
     try:
-        run_cmd([IDRIVE_BIN, "--utilities", "MIGRATETOHOME"], timeout=120)
+        run_cmd([IDRIVE_BIN, "--utilities", "MIGRATETOHOME"], timeout=SLOW_HOST_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         print("[init] WARNING: IDrive took too long to update its settings; it does so later by itself.", file=sys.stderr)
     user_id, _ = get_idriveuser_state()
@@ -792,7 +797,7 @@ def cmd_prepare(quiet: bool = False) -> int:
     #    set-up volume it must not come back, or the next `--account-setting` treats the
     #    account as new and deletes its schedules.
     cmd = ["tar", "--skip-old-files"] + (["--exclude=idriveIt/inst.track"] if initialized else [])
-    res = run_cmd(cmd + ["-xzf", ORIG_TAR, "-C", "/opt/IDriveForLinux"], timeout=60)
+    res = run_cmd(cmd + ["-xzf", ORIG_TAR, "-C", "/opt/IDriveForLinux"], timeout=SLOW_HOST_TIMEOUT_S)
     if res.returncode != 0:
         print(f"[init] ERROR: Base archive extraction failed: {res.stderr.strip()}", file=sys.stderr)
         return 1
@@ -805,7 +810,7 @@ def cmd_prepare(quiet: bool = False) -> int:
     #    match the image's IDrive version (--unlink-first replaces them even while in use).
     res = run_cmd(
         ["tar", "--unlink-first", "-xzf", ORIG_TAR, "-C", "/opt/IDriveForLinux", "--wildcards", "idriveIt/idevsutil*"],
-        timeout=60,
+        timeout=SLOW_HOST_TIMEOUT_S,
     )
     if res.returncode != 0:
         print(f"[init] ERROR: idevsutil refresh failed: {res.stderr.strip()}", file=sys.stderr)

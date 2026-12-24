@@ -5,6 +5,7 @@
 # Usage: ./tests/upgrade-test.sh <image> [<older image>...]
 # Without older images it uses every IDrive version published on GHCR before 3.18. The first one
 # to be used for the special cases (interrupted move, going back, ...) is the last in the list.
+# CASES="rollback machine_id" runs only those cases.
 set -euo pipefail
 
 IMAGE="${1:?usage: $0 <image> [<older image>...]}"
@@ -394,10 +395,12 @@ JOBS="${JOBS:-$(( $(nproc) * 2 ))}"
 names=()
 run() {
     local name=$1; shift
+    [ -z "${CASES:-}" ] || [[ " $CASES " == *" $name "* ]] || return 0
     names+=("$name")
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
     ( NAME="$RUN_ID-$name"; docker volume inspect "$NAME" >/dev/null 2>&1 || [ "$name" = disk_full ] || docker volume create "$NAME" >/dev/null
-      "$@" ) > "$LOGDIR/$name.log" 2>&1 && : > "$LOGDIR/$name.ok" &
+      "$@" || exit 1
+      docker ps -aq --filter "name=^$NAME-" | xargs -r docker rm -fv >/dev/null ) > "$LOGDIR/$name.log" 2>&1 && : > "$LOGDIR/$name.ok" &
 }
 for img in "${OLD_IMAGES[@]}"; do docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null & done; wait
 echo "=== Upgrading to $IMAGE ==="
