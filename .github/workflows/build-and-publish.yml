@@ -363,11 +363,9 @@ jobs:
       - name: Smoke test
         run: ./tests/smoke-test.sh idrive-docker:smoke
 
-      # The first and last version with IDrive's older layout, and one in between.
+      # From every published version with IDrive's older layout (3.11.0 to 3.17.3).
       - name: Upgrade test
-        run: |
-          repo=ghcr.io/lunksnee/idrive-docker
-          ./tests/upgrade-test.sh idrive-docker:smoke "$repo:3.11.0" "$repo:3.16.0" "$repo:3.17.3"
+        run: ./tests/upgrade-test.sh idrive-docker:smoke
 
   build-and-push-docker-image:
     name: Build Docker image and push to repositories

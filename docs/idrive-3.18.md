@@ -115,5 +115,5 @@ Starting IDrive in these cases could lose the settings or silently run no backup
 | Test | When | What |
 |---|---|---|
 | `tests/smoke-test.sh` | Every build, amd64 and arm64 | Fresh start and all container behaviour, on the 3.18 layout. |
-| `tests/upgrade-test.sh` | Every build, from three older versions; by hand, from all ten | Upgrade with a scheduled job that really runs, before and after recreating the container. Interrupted moves, also between file systems, going back and upgrading again, wrong owner, read-only or full volume, separate mounts and mounts inside the old folder, `/root` mounted, read-only root file system, machine ID added, removed and changed, damaged login file. |
+| `tests/upgrade-test.sh` | Every build, amd64 and arm64, from all ten older versions | Upgrade with a scheduled job that really runs, before and after recreating the container. Interrupted moves, also between file systems, going back and upgrading again, wrong owner, read-only or full volume, separate mounts and mounts inside the old folder, `/root` mounted, read-only root file system, machine ID added, removed and changed, damaged login file. |
 | `tests/e2e-upgrade-test.sh` | By hand, with a test account | Setup with 2FA, backups, and an upgrade that keeps the login. |
