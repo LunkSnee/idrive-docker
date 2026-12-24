@@ -1,0 +1,51 @@
+# Changelog
+
+Changes that matter to people running the image. Every build is listed under [Releases](https://github.com/LunkSnee/idrive-docker/releases).
+
+## IDrive 3.18.0
+
+**Most people have nothing to change.** With one volume or folder mounted at `/opt/IDriveForLinux/idriveIt`, pull the image and recreate the container as usual. Login, settings, backup sets, schedule and logs carry over from every earlier image (IDrive 3.11.0 to 3.17.3).
+
+### Check before upgrading
+
+| If you... | Then |
+|---|---|
+| keep the config folder on an SMB share, or on NFS with `root_squash` | **Move it to a named volume or local folder first,** or stay on `3.17.3`. IDrive 3.18 ignores a login and schedule that `root` does not own. The container stops with exit code 4 and changes nothing. |
+| mount `user_profile`, `user_profile/root` or the account folder separately | **Put the contents in the folder mounted at `/opt/IDriveForLinux/idriveIt` first,** and mount only that. The container stops with exit code 4 until then. |
+| mount something deeper inside the account folder (a tmpfs, a restore folder) | Change `user_profile/root/<account>/...` to `.config/idrive/<account>/...`. The container works either way, but the old mount has no effect and logs a warning. |
+| read IDrive's files with your own scripts or monitoring | Use the new paths below. |
+| run `/etc/idrivecron` or read `/etc/idrivecrontab.json` in the container | Both are gone. Use `idrive`, and `.config/idrive/idrivecrontab.json` on the volume. |
+
+### Moved files
+
+IDrive 3.18 keeps its data in a new place. The container moves it on the config volume at the first start:
+
+| Before | Now |
+|---|---|
+| `user_profile/root/<account>/` | `.config/idrive/<account>/` |
+| `cache/idriveuser.txt` (login) | `.config/idrive/cache/idriveuser.txt` |
+| `idrivecrontab.json` (schedule) | `.config/idrive/idrivecrontab.json` |
+
+### Folders and files you may see
+
+| On the config volume | What to do |
+|---|---|
+| `.config/` | **Keep.** Your login, settings, schedule and logs. |
+| `cache/`, `idevsutil*` | Keep. Still used. |
+| `user_profile/`, `idrivecrontab.json` | Gone after the upgrade. Do not create them again. |
+| `settings-before-3.18.tar.gz` | Needed only to go back to 3.17.3. Delete it once backups have run well for a while. It contains your saved login, so keep it private. |
+| `replaced-<date>/` | Appears only if you went back to an older image and upgraded again, or had unexpected files there. Delete it when you miss nothing. |
+| `.unused-mounts/` | Appears only with an outdated mount inside `user_profile`. Correct the mount, then delete the folder. |
+
+### Going back to 3.17.3
+
+Changing the tag alone is not enough: unpack `settings-before-3.18.tar.gz` first. See [the commands](docs/idrive-3.18.md#for-users-upgrading-and-going-back).
+
+### Also changed
+
+- The container stops with exit code 4, and says why, when starting IDrive could lose your settings.
+- Files in the config folder that belong to another user are given to `root` at each start.
+- A connection error during automated login is retried. Before, it paused automated login until you reset it.
+- The image has no `/etc/machine-id`, because IDrive 3.18 would encrypt its settings for that one container.
+
+Details and a step-by-step comparison with 3.17.3: [docs/idrive-3.18.md](docs/idrive-3.18.md).

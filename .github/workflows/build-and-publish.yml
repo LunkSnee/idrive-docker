@@ -587,6 +587,7 @@ jobs:
             echo "- **IDrive for Linux:** \`$VERSION\` (released ${RELEASE_DATE:-unknown})"
             echo "- **Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_LOWERCASE }}:$REV_TAG\` (never moves) and \`:$VERSION\`"
             echo "- **Built because:** $REASON"
+            echo "- **Before you upgrade:** [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/CHANGELOG.md)"
             echo "- **\`:latest\` moved here:** ${PROMOTED:-false}"
             echo
           } > release-notes.md
