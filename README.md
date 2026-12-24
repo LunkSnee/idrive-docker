@@ -193,7 +193,7 @@ IDrive's complete logs remain on the config volume (`.config/idrive/<account>/.t
 docker compose pull && docker compose up -d
 ```
 
-**To IDrive 3.18 from any older image:** the same two commands, with the same mount. IDrive 3.18 keeps its data in a new folder; the container moves your login, settings, schedule and logs there on the volume at the first start. To go back to 3.17.3 afterwards, first unpack the saved settings: see [docs/idrive-3.18.md](docs/idrive-3.18.md).
+**To IDrive 3.18 from any older image:** the same two commands, with the same mount. IDrive 3.18 keeps its data in a new folder; the container moves your login, settings, schedule and logs there on the volume at the first start. If you mount anything inside `user_profile/`, change that path to `.config/idrive/` (without `root/`). To go back to 3.17.3 afterwards, first unpack the saved settings: see [docs/idrive-3.18.md](docs/idrive-3.18.md).
 
 **From images before automated login:** note that `docker-compose.yml` and `docker-compose-mounts.yml` were consolidated into [`compose.yaml`](compose.yaml), and the build context moved from `idrive/build/` to the repository root (`Dockerfile`).
 

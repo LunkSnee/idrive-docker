@@ -182,6 +182,36 @@ for conflict in (False, True):
         assert not os.path.exists(m.LEGACY_PROFILES)
         if done: break
     assert done and stop > 5
+
+# Across file systems: stopped at each rename, and halfway through deleting a copied original.
+import errno
+rename, rmtree = os.rename, shutil.rmtree
+def across(src, dest):
+    if src.startswith((m.LEGACY_PROFILES, m.CACHE_DIR, m.LEGACY_CRONTAB_FILE)) and dest.startswith(m.HOME_CONFIG_DIR):
+        raise OSError(errno.EXDEV, "cross-device")
+    step(); rename(src, dest)
+def step():
+    global n
+    n += 1
+    if n == stop: raise KeyboardInterrupt
+def half(path, **kw):
+    for d, _, fs in os.walk(path):
+        for f in fs[:1]: os.unlink(os.path.join(d, f)); step()
+    rmtree(path, **kw)
+for stop in range(1, 80):
+    for e in os.listdir(b):
+        p = os.path.join(b, e); rmtree(p) if os.path.isdir(p) else os.unlink(p)
+    write(b, old | {"user_profile/root/a/second": "2"})
+    n = 0; os.rename, shutil.rmtree = across, half
+    try: m.migrate_legacy_layout(); done = True
+    except KeyboardInterrupt: done = False
+    os.rename = lambda s, d: across(s, d); stop_was, stop = stop, -1
+    if not done: m.migrate_legacy_layout()
+    os.rename, shutil.rmtree, stop = rename, rmtree, stop_was
+    got = files(m.PROFILE_ROOT)
+    assert got == want | {"a/second": "2"}, (stop, got)
+    if done: break
+assert done and stop > 15
 PY
 }
 
@@ -250,6 +280,35 @@ case_disk_full() {
         fail "account data with a full disk"
 }
 
+# Mounts inside the older account folder: a tmpfs for IDrive's queue files, and a restore folder.
+# They must not keep the account from being moved, on any later start either, and their contents
+# are the user's.
+case_inner_mounts() {
+    seed "$OLD"
+    local old=$V/user_profile/root/testuser cfg=$V/.config/idrive/testuser m
+    docker volume create "$NAME-res" >/dev/null
+    docker run --rm -v "$NAME-res:/r" --entrypoint sh "$IMAGE" -c 'echo mine > /r/file; echo mine > /r/x.lock'
+    m=(-v "$NAME:$V" --tmpfs "$old/CDPDBDUMP" -v "$NAME-res:$old/Restore_Data")
+    start new "${m[@]}" "$IMAGE"; account_ok new
+    logged new "change its path to $cfg/CDPDBDUMP" || fail "no hint about the mount"
+    docker restart -t 15 "$NAME-new" >/dev/null; sleep 3; account_ok new
+    docker rm -f "$NAME-new" >/dev/null
+    start again "${m[@]}" "$IMAGE"; account_ok again; schedule_runs again
+    docker rm -f "$NAME-again" >/dev/null
+    start fixed -v "$NAME:$V" --tmpfs "$cfg/CDPDBDUMP" -v "$NAME-res:$cfg/Restore_Data" "$IMAGE"; account_ok fixed
+    docker exec "$NAME-fixed" sh -c "[ \"\$(cat $cfg/Restore_Data/file $cfg/Restore_Data/x.lock | grep -c mine)\" = 2 ] && [ \"\$(stat -c %a $V/.config)\" = 700 ]" || fail "mounted files changed"
+    in_volume '! ls -d replaced-* 2>/dev/null' || fail "set empty folders aside"
+}
+
+# The same mount already changed to the new path before the first start of the new image.
+case_inner_mount_new_path() {
+    seed "$OLD"
+    start new -v "$NAME:$V" --tmpfs "$V/.config/idrive/testuser/CDPDBDUMP" "$IMAGE"; account_ok new
+    docker rm -f "$NAME-new" >/dev/null
+    start again -v "$NAME:$V" --tmpfs "$V/.config/idrive/testuser/CDPDBDUMP" "$IMAGE"; account_ok again; schedule_runs again
+    docker exec "$NAME-again" mountpoint -q "$V/.config/idrive/testuser/CDPDBDUMP" || fail "mount not in place"
+}
+
 # An older image that was never set up: like a fresh start, with nothing to move or keep.
 case_never_set_up() {
     start old -v "$NAME:$V" "$OLD"; sleep 8; stop old
@@ -274,6 +333,18 @@ case_nested_mount() {
     start new -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new
     docker rm -f "$NAME-new" >/dev/null
     start new2 -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new2
+}
+
+# The same, killed while copying or deleting: never lose the data or prefer a partial copy.
+case_nested_interrupted() {
+    seed "$OLD"
+    in_volume "mkdir user_profile/root/testuser/Backup/many; cd user_profile/root/testuser/Backup/many; seq 1 20000 | xargs touch; head -c 200000000 /dev/zero > big"
+    docker volume create "$NAME-cfg" >/dev/null
+    local d; for d in 0.6 0.8 1.0 1.2 1.5 1.8 2.1 2.5; do
+        start "k$d" -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; sleep "$d"; docker rm -f "$NAME-k$d" >/dev/null
+    done
+    start new -v "$NAME:$V" -v "$NAME-cfg:/root/.config/idrive" "$IMAGE"; account_ok new
+    docker exec "$NAME-new" sh -c "cd /root/.config/idrive/testuser/Backup/many && [ \$(ls | wc -l) = 20001 ] && [ \$(stat -c %s big) = 200000000 ] && [ ! -e $V/.copied-to-3.18 ]" || fail "files lost"
 }
 
 # Something mounted over /root that hides the image's link: root gets another home folder. (An
@@ -331,7 +402,7 @@ run() {
 for img in "${OLD_IMAGES[@]}"; do docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null & done; wait
 echo "=== Upgrading to $IMAGE ==="
 for img in "${OLD_IMAGES[@]}"; do run "from_${img##*:}" case_version "$img"; done
-for c in interrupted interrupted_steps rollback old_image_in_between other_owner cannot_own read_only_volume split_mounts \
+for c in interrupted interrupted_steps rollback old_image_in_between other_owner cannot_own read_only_volume split_mounts inner_mounts inner_mount_new_path nested_interrupted \
          never_set_up damaged_login disk_full nested_mount root_mounted read_only_root machine_id; do
     run "$c" "case_$c"
 done

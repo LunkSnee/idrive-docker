@@ -38,6 +38,8 @@ This restores the settings as they were at the upgrade. Job logs and IDrive's lo
 
 When everything works, `settings-before-3.18*.tar.gz` and any `replaced-<date>` folder can be deleted. The archive holds IDrive's saved login, so keep it as private as the config volume.
 
+**Extra mounts inside the old folder.** If your compose file mounts something below `user_profile/root/<account>/`, such as a tmpfs or a restore folder, change the path to `.config/idrive/<account>/`. Until then the container works, but that mount has no effect and the log says so at each start.
+
 ## Where the files are
 
 Paths are inside the config volume, `/opt/IDriveForLinux/idriveIt`.
@@ -102,7 +104,7 @@ Starting IDrive in these cases could lose the settings or silently run no backup
 |---|---|
 | `... cannot be given to root` or `belong to user ... whatever the container does` | The config folder is on storage that does not keep root as owner, such as an SMB share or NFS with `root_squash`. Use a named volume or a local folder and copy the contents there. To keep the folder where it is, stay on 3.17.3. |
 | `... is not writable` | Mount the config volume without `:ro`. Backup sources stay read-only. |
-| `... is a separate mount or a link` | `user_profile` was mounted on its own. Put its contents in the folder mounted at `/opt/IDriveForLinux/idriveIt` and mount only that. |
+| `... is a separate mount` or `is a link` | `user_profile`, the account folder or its settings were mounted on their own. Put its contents in the folder mounted at `/opt/IDriveForLinux/idriveIt` and mount only that. |
 | `... encrypted with another machine ID` | Remove the mount of `/etc/machine-id`; the image then uses the right ID from the volume. |
 | `... encrypted with the machine ID of another container or host` | The settings were written by IDrive outside this image. Mount that machine's `/etc/machine-id`, or start with an empty volume and log in. |
 | `... not on the config volume` | Something is mounted at `/root` or `/root/.config` and the image could not work around it. Remove that mount. |
@@ -112,5 +114,5 @@ Starting IDrive in these cases could lose the settings or silently run no backup
 | Test | When | What |
 |---|---|---|
 | `tests/smoke-test.sh` | Every build, amd64 and arm64 | Fresh start and all container behaviour, on the 3.18 layout. |
-| `tests/upgrade-test.sh` | Every build, from three older versions; by hand, from all ten | Upgrade with a scheduled job that really runs, before and after recreating the container. Interrupted moves, going back and upgrading again, wrong owner, read-only or full volume, separate mounts, `/root` mounted, read-only root file system, machine ID added, removed and changed, damaged login file. |
+| `tests/upgrade-test.sh` | Every build, from three older versions; by hand, from all ten | Upgrade with a scheduled job that really runs, before and after recreating the container. Interrupted moves, also between file systems, going back and upgrading again, wrong owner, read-only or full volume, separate mounts and mounts inside the old folder, `/root` mounted, read-only root file system, machine ID added, removed and changed, damaged login file. |
 | `tests/e2e-upgrade-test.sh` | By hand, with a test account | Setup with 2FA, backups, and an upgrade that keeps the login. |

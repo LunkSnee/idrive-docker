@@ -81,7 +81,9 @@ LEGACY_USER_FILE = os.path.join(CACHE_DIR, "idriveuser.txt")
 LEGACY_CRONTAB_FILE = os.path.join(BASE_DIR, "idrivecrontab.json")
 # Copy of the older version's settings, made before they are moved, for going back to it.
 SETTINGS_BACKUP = os.path.join(BASE_DIR, "settings-before-3.18.tar.gz")
-MIGRATING_MARKER = f"{BASE_DIR}/.moving-to-3.18"  # exists while older data is being moved
+MIGRATING_MARKER = os.path.join(BASE_DIR, ".moving-to-3.18")  # exists while older data is being moved
+COPIED_DIR = os.path.join(BASE_DIR, ".copied-to-3.18")  # original of a completed copy, being deleted
+UNUSED_MOUNTS_DIR = os.path.join(BASE_DIR, ".unused-mounts")  # where mounts in LEGACY_PROFILES are put
 
 # IDrive 3.18 encrypts its settings with a key tied to the machine ID, when there is one.
 MACHINE_ID_FILES = ("/etc/machine-id", "/var/lib/dbus/machine-id")  # in IDrive's order
@@ -344,6 +346,7 @@ def ensure_config_root() -> None:
     /root or a derived image created /root/.config; root then gets FALLBACK_HOME, which has the
     link too. (IDrive takes the home folder from /etc/passwd, not from $HOME.)"""
     os.makedirs(HOME_CONFIG_DIR, mode=0o700, exist_ok=True)
+    os.chmod(HOME_CONFIG_DIR, 0o700)  # Docker creates it with 0755 for a mount inside it
     target = os.path.realpath(HOME_CONFIG_DIR)
     home = pwd.getpwnam("root").pw_dir
     if os.path.realpath(os.path.join(home, ".config")) == target:
@@ -531,10 +534,60 @@ def _move(src: str, dest: str) -> None:
     if res.returncode != 0:
         raise OSError(f"copying {src} failed: {res.stderr.strip()[-300:]}")
     os.rename(partial, dest)
-    if os.path.isdir(src) and not os.path.islink(src):
-        shutil.rmtree(src)
+    # Take the original away at once: a half-deleted one must not look like current data.
+    _delete_copied()
+    os.rename(src, COPIED_DIR)
+    _delete_copied()
+
+
+def _delete_copied() -> None:
+    """Delete the original of a completed copy (also one left by an interrupted run)."""
+    if not os.path.lexists(COPIED_DIR):
+        return
+    if mounts_at_or_below(COPIED_DIR):  # never delete what the user mounted
+        os.rename(COPIED_DIR, f"{COPIED_DIR}-{time.time_ns()}")
+    elif os.path.isdir(COPIED_DIR) and not os.path.islink(COPIED_DIR):
+        shutil.rmtree(COPIED_DIR)
     else:
-        os.unlink(src)
+        os.unlink(COPIED_DIR)
+
+
+def _remove_empty_dirs(path: str) -> None:
+    """Remove `path` as far as it holds nothing but empty folders."""
+    for root, _, _ in os.walk(path, topdown=False):
+        try:
+            os.rmdir(root)
+        except OSError:  # not empty, or a mount
+            pass
+
+
+def _holds_files(path: str) -> bool:
+    """True when there is a file under `path`, not counting mounts inside it."""
+    mounts = mounts_at_or_below(path)
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if os.path.join(root, d) not in mounts]
+        if any(os.path.join(root, f) not in mounts for f in files):
+            return True
+    return False
+
+
+def check_legacy_mounts() -> None:
+    """Look at mounts inside the older profile folder, whose path IDrive 3.18 no longer uses.
+
+    One that holds the account itself has to be moved by the user. Others, such as a tmpfs for
+    IDrive's queue files or a restore folder, only lose their effect."""
+    for mount in mounts_at_or_below(LEGACY_PROFILES):
+        parts = os.path.relpath(mount, LEGACY_PROFILES).split("/")  # root/<account>/<item>/...
+        if len(parts) < 3 or parts[2] in (".userInfo", "CONFIGURATION_FILE", "Backup"):
+            raise UnsafeToStartError(
+                f"{mount} is a separate mount. IDrive 3.18 no longer uses {LEGACY_PROFILES}: put the mount's contents "
+                f"in the folder or volume mounted at {BASE_DIR}, and mount only that. Nothing was changed."
+            )
+        new_path = os.path.join(PROFILE_ROOT, *parts[1:])
+        print(f"[init] WARNING: the mount at {mount} has no effect with IDrive 3.18; change its path to {new_path}.", file=sys.stderr)
+    for path in (LEGACY_PROFILES, LEGACY_PROFILE_ROOT):
+        if os.path.islink(path):
+            raise UnsafeToStartError(f"{path} is a link. Replace it with the folder it leads to. Nothing was changed.")
 
 
 def migrate_legacy_layout() -> bool:
@@ -549,18 +602,15 @@ def migrate_legacy_layout() -> bool:
     Older data next to 3.18 data means that an older image was used again in the meantime.
     Its account is then the current one: it takes over, and what it replaces is kept in a
     replaced-<time> folder on the volume."""
-    accounts = legacy_account_dirs()
+    _delete_copied()
+    # Docker creates empty account folders for mounts inside them; those are no accounts.
+    accounts = [a for a in legacy_account_dirs() if _holds_files(os.path.join(LEGACY_PROFILE_ROOT, a))]
     legacy_set_up = _has_content(LEGACY_USER_FILE) or any(
         _has_content(os.path.join(LEGACY_PROFILE_ROOT, a, "CONFIGURATION_FILE")) for a in accounts
     )
     if not (os.path.lexists(LEGACY_PROFILES) or os.path.lexists(LEGACY_USER_FILE) or os.path.lexists(LEGACY_CRONTAB_FILE)):
         return False
-    separate = mounts_at_or_below(LEGACY_PROFILES) + [p for p in (LEGACY_PROFILES, LEGACY_PROFILE_ROOT) if os.path.islink(p)]
-    if separate:
-        raise UnsafeToStartError(
-            f"{separate[0]} is a separate mount or a link. IDrive 3.18 no longer uses {LEGACY_PROFILES}: put its "
-            f"contents in the folder or volume mounted at {BASE_DIR}, and mount only that. Nothing was changed."
-        )
+    check_legacy_mounts()
     if legacy_set_up:
         print("[init] Moving the settings of an older IDrive version to the layout of IDrive 3.18...")
         if not os.path.exists(MIGRATING_MARKER):  # otherwise a run was interrupted, after its backup
@@ -590,13 +640,18 @@ def migrate_legacy_layout() -> bool:
     for name in ("proxy.info", "bwrate.json", "language.txt", "theme.txt"):
         place(os.path.join(CACHE_DIR, name), os.path.join(USER_CACHE_DIR, name))
     # What is left are locks, PID files and temporary files; keep anything unexpected.
-    for root, _, files in os.walk(LEGACY_PROFILES):
+    mounts = mounts_at_or_below(LEGACY_PROFILES)
+    for root, dirs, files in os.walk(LEGACY_PROFILES):
+        dirs[:] = [d for d in dirs if os.path.join(root, d) not in mounts]
         for name in files:
-            if name.endswith((".lock", ".pid")):
+            if name.endswith((".lock", ".pid")) and os.path.join(root, name) not in mounts:
                 os.unlink(os.path.join(root, name))
-    for root, _, _ in os.walk(LEGACY_PROFILES, topdown=False):
-        if not os.listdir(root):
-            os.rmdir(root)
+    _remove_empty_dirs(LEGACY_PROFILES)
+    if mounts and not _holds_files(LEGACY_PROFILES):
+        # Only mounts are left. The folder has to go, or IDrive starts its own migration; a mount
+        # cannot be removed here, but it moves along with the folder around it.
+        _remove_empty_dirs(UNUSED_MOUNTS_DIR)
+        os.rename(LEGACY_PROFILES, UNUSED_MOUNTS_DIR)
     if os.path.lexists(LEGACY_PROFILES):
         _move(LEGACY_PROFILES, os.path.join(replaced, "older", "user_profile"))
     # Last: it marks the older data as an account, should this run be interrupted.
