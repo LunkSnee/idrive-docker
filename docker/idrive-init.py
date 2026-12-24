@@ -6,6 +6,11 @@ IDrive for Linux was written for a normal machine. In a container, some routine 
 freshly installed machine, and it logs the account out. This helper keeps the persistent
 config volume (/opt/IDriveForLinux/idriveIt) in the state IDrive expects.
 
+IDrive 3.18 moved everything it saves from that folder to ~/.config/idrive. The image links
+/root/.config to a folder on the same volume, so one mount still holds everything, and
+`prepare` moves the files of older versions there (see migrate_legacy_layout and
+docs/idrive-3.18.md).
+
 Commands:
   prepare      run by start.sh before IDrive starts (see cmd_prepare)
   autologin    run by start.sh after prepare: optional automated setup and re-login
@@ -24,6 +29,7 @@ IDrive's business.
 from __future__ import annotations
 
 import base64
+import errno
 import glob
 import hashlib
 import hmac
@@ -31,8 +37,10 @@ import json
 import mmap
 import os
 import pty
+import pwd
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,24 +54,48 @@ from urllib.parse import parse_qs, urlparse
 
 BIN_DIR = "/opt/IDriveForLinux/bin"
 IDRIVE_BIN = os.path.join(BIN_DIR, "idrive")
+CRON_PROCESS = f"^{IDRIVE_BIN} --cron"  # IDrive's service (idrivecron); the same pattern as in start.sh
 BASE_DIR = "/opt/IDriveForLinux/idriveIt"  # the persistent config volume
 ORIG_TAR = "/opt/IDriveForLinux/idriveIt.orig.tar.gz"  # the volume's defaults, from the image build
 IMAGE_VERSION_FILE = "/opt/IDriveForLinux/.image_version"  # IDrive version, recorded at build time
-CACHE_DIR = os.path.join(BASE_DIR, "cache")
+CACHE_DIR = os.path.join(BASE_DIR, "cache")  # shared cache: IDrive's version record, our login record
 VERSION_FILE = os.path.join(CACHE_DIR, "version")  # IDrive's record of the installed version
-UPDATE_INFO_FILE = os.path.join(CACHE_DIR, ".updateVersionInfo")  # IDrive's "update available" marker
-IDRIVEUSER_FILE = os.path.join(CACHE_DIR, "idriveuser.txt")  # which account is configured, and isLoggedin
-CRONTAB_FILE = os.path.join(BASE_DIR, "idrivecrontab.json")  # IDrive's own job schedule
 INST_TRACK_FILE = os.path.join(BASE_DIR, "inst.track")  # IDrive's "fresh install" marker
-PROFILE_ROOT = os.path.join(BASE_DIR, "user_profile", "root")  # one folder per account
-BASE_TRACE_FILE = os.path.join(PROFILE_ROOT, ".trace", "traceLog.txt")
+
+# IDrive 3.18 keeps its data in ~/.config/idrive. /root/.config is a link to HOME_CONFIG_DIR;
+# the idrive folder itself has to be a real folder, as IDrive ignores a linked one.
+HOME_CONFIG_DIR = os.path.join(BASE_DIR, ".config")
+PROFILE_ROOT = os.path.join(HOME_CONFIG_DIR, "idrive")  # one folder per account, plus:
+USER_CACHE_DIR = os.path.join(PROFILE_ROOT, "cache")
+IDRIVEUSER_FILE = os.path.join(USER_CACHE_DIR, "idriveuser.txt")  # which account is configured, and isLoggedin
+CRONTAB_FILE = os.path.join(PROFILE_ROOT, "idrivecrontab.json")  # IDrive's own job schedule
+UPDATE_INFO_FILE = os.path.join(USER_CACHE_DIR, ".updateVersionInfo")  # IDrive's "update available" marker
+NON_ACCOUNT_DIRS = ("cache", "tmp")  # folders in PROFILE_ROOT that are not accounts
+# A home folder for root whose .config is linked the same way, for when /root cannot be used.
+FALLBACK_HOME = "/opt/IDriveForLinux/home"
+
+# Where IDrive up to 3.17 kept the same data on the volume.
+LEGACY_PROFILES = os.path.join(BASE_DIR, "user_profile")
+LEGACY_PROFILE_ROOT = os.path.join(LEGACY_PROFILES, "root")
+LEGACY_USER_FILE = os.path.join(CACHE_DIR, "idriveuser.txt")
+LEGACY_CRONTAB_FILE = os.path.join(BASE_DIR, "idrivecrontab.json")
+# Copy of the older version's settings, made before they are moved, for going back to it.
+SETTINGS_BACKUP = os.path.join(BASE_DIR, "settings-before-3.18.tar.gz")
+MIGRATING_MARKER = f"{BASE_DIR}/.moving-to-3.18"  # exists while older data is being moved
+
+# IDrive 3.18 encrypts its settings with a key tied to the machine ID, when there is one.
+MACHINE_ID_FILES = ("/etc/machine-id", "/var/lib/dbus/machine-id")  # in IDrive's order
+SAVED_MACHINE_ID_FILE = os.path.join(HOME_CONFIG_DIR, "machine-id")
+
+# `prepare` exits with this code when starting IDrive could lose the account's data; start.sh
+# then stops the container instead.
+UNSAFE_TO_START_RC = 4
 
 # Lock and PID files left behind by an unclean stop; IDrive refuses to start its services
 # while they exist.
 STALE_RUNTIME_FILES = (
     "/var/run/idrivecron.lock",
-    os.path.join(PROFILE_ROOT, "idrivecron.lock"),
-    os.path.join(PROFILE_ROOT, "idrivecron.pid"),
+    "/var/run/idrivecron.pid",
     os.path.join(PROFILE_ROOT, "dashboard.pid"),
     os.path.join(CACHE_DIR, "update.pid"),
     os.path.join(CACHE_DIR, "preupdate.pid"),
@@ -85,9 +117,13 @@ _timed_out = False  # a decrypt was cut short to stay within the deadline
 # ---------------------------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------------------------
-def run_cmd(args: list[str], timeout: int = 30, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+def run_cmd(
+    args: list[str], timeout: int = 30, input_text: str | None = None, cwd: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run a command and capture its output as text. On timeout the command is killed."""
-    return subprocess.run(args, input=input_text, capture_output=True, text=True, errors="replace", timeout=timeout)
+    return subprocess.run(
+        args, input=input_text, capture_output=True, text=True, errors="replace", timeout=timeout, cwd=cwd
+    )
 
 
 def _cmd_timeout(default: int) -> int:
@@ -230,13 +266,13 @@ def cfg_set(cfg: dict[str, Any], key: str, value: Any) -> bool:
 
 
 def list_profile_dirs() -> list[str]:
-    """Account folders under user_profile/root (hidden folders are IDrive's own)."""
+    """Account folders in IDrive's config folder (hidden folders are IDrive's own)."""
     if not os.path.isdir(PROFILE_ROOT):
         return []
     return [
         os.path.join(PROFILE_ROOT, e)
         for e in sorted(os.listdir(PROFILE_ROOT))
-        if not e.startswith(".") and os.path.isdir(os.path.join(PROFILE_ROOT, e))
+        if not e.startswith(".") and e not in NON_ACCOUNT_DIRS and os.path.isdir(os.path.join(PROFILE_ROOT, e))
     ]
 
 
@@ -248,7 +284,7 @@ def is_already_initialized() -> bool:
 
 
 def get_idriveuser_state() -> tuple[str, int]:
-    """(account id, isLoggedin) from cache/idriveuser.txt."""
+    """(account id, isLoggedin) from idriveuser.txt."""
     data, _ = decrypt_json_file(IDRIVEUSER_FILE)
     if not isinstance(data, dict):
         return "", 0
@@ -284,6 +320,310 @@ def get_cron_status(cron_data: Any, user_id: str) -> str | None:
         return str(acct["otherInfo"]["settings"]["status"])
     except (TypeError, KeyError):
         return None
+
+
+# ---------------------------------------------------------------------------------------------
+# IDrive 3.18's config folder: where it is, and moving older data into it
+# ---------------------------------------------------------------------------------------------
+class UnsafeToStartError(Exception):
+    """Starting IDrive now could lose the account's settings; the message says what to do."""
+
+
+def mounts_at_or_below(path: str) -> list[str]:
+    """Mount points at or under `path`. From the kernel, because os.path.ismount does not notice
+    a bind mount from the same file system."""
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
+        points = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]) for line in fh]
+    return [p for p in points if p == path or p.startswith(path + "/")]
+
+
+def ensure_config_root() -> None:
+    """Make sure ~/.config of root, where IDrive 3.18 saves everything, is on the config volume.
+
+    The image links /root/.config there. That link is missing when something is mounted over
+    /root or a derived image created /root/.config; root then gets FALLBACK_HOME, which has the
+    link too. (IDrive takes the home folder from /etc/passwd, not from $HOME.)"""
+    os.makedirs(HOME_CONFIG_DIR, mode=0o700, exist_ok=True)
+    target = os.path.realpath(HOME_CONFIG_DIR)
+    home = pwd.getpwnam("root").pw_dir
+    if os.path.realpath(os.path.join(home, ".config")) == target:
+        return
+    if not mounts_at_or_below("/etc/passwd") and os.path.realpath(os.path.join(FALLBACK_HOME, ".config")) == target:
+        try:
+            with open("/etc/passwd", encoding="utf-8", errors="surrogateescape") as fh:
+                text = fh.read()
+            text = re.sub(r"^(root:(?:[^:\n]*:){4})[^:\n]*", lambda m: m.group(1) + FALLBACK_HOME, text, count=1, flags=re.M)
+            tmp = "/etc/passwd.idrive"
+            with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write(text)
+            shutil.copystat("/etc/passwd", tmp)
+            os.replace(tmp, "/etc/passwd")
+            print(f"[init] {home}/.config is not on the config volume (is {home} a mount?); using {FALLBACK_HOME} instead.")
+            return
+        except OSError as exc:
+            raise UnsafeToStartError(f"could not change root's home folder: {exc}") from exc
+    raise UnsafeToStartError(
+        f"IDrive saves its login and settings in {home}/.config/idrive, which is not on the config volume, so they "
+        f"would be lost with the container. Remove the mount at {home} or {home}/.config."
+    )
+
+
+def check_root_ownership() -> None:
+    """IDrive 3.18 ignores its login and schedule unless root owns the files, so check that the
+    volume can hold files owned by root before anything is moved."""
+    try:
+        fd, path = tempfile.mkstemp(prefix=".owner-check.", dir=BASE_DIR)
+    except OSError as exc:
+        raise UnsafeToStartError(f"the config folder {BASE_DIR} is not writable: {exc.strerror}") from exc
+    os.close(fd)
+    try:
+        if os.stat(path).st_uid != 0:
+            try:
+                os.chown(path, 0, 0)
+            except OSError:
+                pass
+        owner = os.stat(path).st_uid
+    finally:
+        os.unlink(path)
+    if owner != 0:
+        raise UnsafeToStartError(
+            f"files in the config folder {BASE_DIR} belong to user {owner} whatever the container does (an SMB or "
+            "NFS share?). IDrive 3.18 ignores a login and schedule that root does not own. Move the folder's "
+            "contents to a named volume or a local folder, or stay on a 3.17.3 image. Nothing was changed."
+        )
+
+
+def fix_ownership() -> None:
+    """Give root the files in IDrive's config folder that belong to someone else, such as after a
+    `chown` on the host: IDrive 3.18 silently runs no scheduled job from a file root does not own."""
+    if not os.path.isdir(PROFILE_ROOT):
+        return
+    run_cmd(["find", PROFILE_ROOT, "!", "-user", "0", "-exec", "chown", "-h", "0:0", "{}", "+"], timeout=600)
+    for path in (PROFILE_ROOT, USER_CACHE_DIR, IDRIVEUSER_FILE, CRONTAB_FILE):
+        if os.path.lexists(path) and os.lstat(path).st_uid != 0:
+            raise UnsafeToStartError(
+                f"{path} belongs to user {os.lstat(path).st_uid} and cannot be given to root, so IDrive 3.18 would "
+                "ignore it and run no backups. Run `chown -R 0:0` on the config folder on the host."
+            )
+
+
+def read_machine_id() -> str:
+    """The machine ID IDrive would use (same files and check as IDrive), or ""."""
+    for path in MACHINE_ID_FILES:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                value = fh.read().strip()
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{32}", value):
+            return value
+    return ""
+
+
+def settings_are_encrypted() -> bool:
+    """True when IDrive has encrypted settings with the machine ID ("IDE2:" files)."""
+    for path in [IDRIVEUSER_FILE, CRONTAB_FILE] + [os.path.join(p, "CONFIGURATION_FILE") for p in list_profile_dirs()]:
+        try:
+            with open(path, "rb") as fh:
+                if fh.read(5) == b"IDE2:":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def ensure_machine_id() -> None:
+    """Keep the machine ID that encrypted the settings.
+
+    The image has no machine ID, and IDrive then saves its settings in the format of older
+    versions, which any container can read. With one (mounted from the host, or from a package
+    in a derived image) IDrive encrypts them, and can never read them again under another ID.
+    So the ID is saved on the volume and put back when the container comes without it."""
+    current = read_machine_id()
+    saved = ""
+    if os.path.isfile(SAVED_MACHINE_ID_FILE):
+        with open(SAVED_MACHINE_ID_FILE, encoding="utf-8", errors="replace") as fh:
+            saved = fh.read().strip()
+    if settings_are_encrypted():
+        if saved and current != saved:
+            try:
+                if mounts_at_or_below(os.path.realpath(MACHINE_ID_FILES[0])):
+                    raise OSError("it is a mount")
+                with open(MACHINE_ID_FILES[0], "w", encoding="utf-8") as fh:
+                    fh.write(saved + "\n")
+            except OSError as exc:
+                raise UnsafeToStartError(
+                    "IDrive's settings are encrypted with another machine ID, and /etc/machine-id cannot be changed "
+                    f"({exc}). Remove the mount of /etc/machine-id, or mount a file with the content of "
+                    f"{SAVED_MACHINE_ID_FILE}."
+                ) from exc
+            print("[init] Restored the machine ID that IDrive's settings are encrypted with.")
+            return
+        if not saved and not current:
+            raise UnsafeToStartError(
+                "IDrive's settings are encrypted with the machine ID of another container or host. Mount that "
+                "machine's /etc/machine-id, or start over with an empty config volume."
+            )
+    if current and current != saved:
+        with open(SAVED_MACHINE_ID_FILE, "w", encoding="utf-8") as fh:
+            fh.write(current + "\n")
+        os.chmod(SAVED_MACHINE_ID_FILE, 0o600)
+
+
+def _has_content(path: str) -> bool:
+    return os.path.isfile(path) and os.path.getsize(path) > 0
+
+
+def legacy_account_dirs() -> list[str]:
+    """Names of the account folders of IDrive up to 3.17."""
+    if not os.path.isdir(LEGACY_PROFILE_ROOT):
+        return []
+    return [
+        e for e in sorted(os.listdir(LEGACY_PROFILE_ROOT))
+        if not e.startswith(".") and e != "tmp" and os.path.isdir(os.path.join(LEGACY_PROFILE_ROOT, e))
+    ]
+
+
+def backup_legacy_settings() -> None:
+    """Save the older version's login, schedule and settings (without logs and file databases) in
+    SETTINGS_BACKUP. Unpacked over the volume, it lets that version run again."""
+    if os.path.exists(SETTINGS_BACKUP):
+        os.replace(SETTINGS_BACKUP, SETTINGS_BACKUP.replace(".tar.gz", time.strftime("-%Y%m%d-%H%M%S.tar.gz", time.gmtime())))
+    names = [n for n in ("cache", "idrivecrontab.json", "user_profile") if os.path.exists(os.path.join(BASE_DIR, n))]
+    tmp = SETTINGS_BACKUP + ".partial"
+    excludes = ["LOGS", ".trace", "*.ibenc", "*.db", "*.db-*", "*.lock", "*.pid", "pid.txt", "tmp", "autologin-state.json"]
+    try:
+        big = run_cmd(["find", *names, "-type", "f", "-size", "+4M"], timeout=600, cwd=BASE_DIR).stdout.splitlines()
+        with secure_temp_dir() as tdir:
+            exclude_file = os.path.join(tdir, "exclude")
+            with open(exclude_file, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write("\n".join(re.sub(r"([\\*?\[])", r"\\\1", p) for p in big) + "\n")
+            res = run_cmd(["tar", *(f"--exclude={e}" for e in excludes), "--exclude-from", exclude_file,
+                           "-czf", tmp, "-C", BASE_DIR, *names], timeout=600)
+        if res.returncode != 0:
+            raise OSError(res.stderr.strip()[-300:] or f"tar failed ({res.returncode})")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, SETTINGS_BACKUP)
+        print(f"[init] Saved the settings of the older IDrive version in {SETTINGS_BACKUP}.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Moving needs no free space, so a full disk must not keep the container down.
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        print(f"[init] WARNING: could not save a copy of the older settings ({exc}); moving them anyway.", file=sys.stderr)
+
+
+def _move(src: str, dest: str) -> None:
+    """Rename; across file systems (a mount inside the volume) copy completely first, so that an
+    interruption never leaves a partial `dest` or loses `src`."""
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    try:
+        os.rename(src, dest)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    partial = f"{dest}.partial"
+    if os.path.isdir(partial):
+        shutil.rmtree(partial)
+    elif os.path.lexists(partial):
+        os.unlink(partial)
+    res = run_cmd(["cp", "-a", "--", src, partial], timeout=24 * 3600)
+    if res.returncode != 0:
+        raise OSError(f"copying {src} failed: {res.stderr.strip()[-300:]}")
+    os.rename(partial, dest)
+    if os.path.isdir(src) and not os.path.islink(src):
+        shutil.rmtree(src)
+    else:
+        os.unlink(src)
+
+
+def migrate_legacy_layout() -> bool:
+    """Move the data of IDrive up to 3.17 to where 3.18 looks for it. True when there was any.
+
+    IDrive has its own migration, but it must never see older data in this image: it skips the
+    schedule (it expects /etc/idrivecrontab.json to be a real file), copies the data and deletes
+    the original, and after an interrupted copy it deletes the original of whatever was only
+    partly copied. Here every item is renamed on the same volume: instant, no free space
+    needed, and an interrupted run simply continues at the next start.
+
+    Older data next to 3.18 data means that an older image was used again in the meantime.
+    Its account is then the current one: it takes over, and what it replaces is kept in a
+    replaced-<time> folder on the volume."""
+    accounts = legacy_account_dirs()
+    legacy_set_up = _has_content(LEGACY_USER_FILE) or any(
+        _has_content(os.path.join(LEGACY_PROFILE_ROOT, a, "CONFIGURATION_FILE")) for a in accounts
+    )
+    if not (os.path.lexists(LEGACY_PROFILES) or os.path.lexists(LEGACY_USER_FILE) or os.path.lexists(LEGACY_CRONTAB_FILE)):
+        return False
+    separate = mounts_at_or_below(LEGACY_PROFILES) + [p for p in (LEGACY_PROFILES, LEGACY_PROFILE_ROOT) if os.path.islink(p)]
+    if separate:
+        raise UnsafeToStartError(
+            f"{separate[0]} is a separate mount or a link. IDrive 3.18 no longer uses {LEGACY_PROFILES}: put its "
+            f"contents in the folder or volume mounted at {BASE_DIR}, and mount only that. Nothing was changed."
+        )
+    if legacy_set_up:
+        print("[init] Moving the settings of an older IDrive version to the layout of IDrive 3.18...")
+        if not os.path.exists(MIGRATING_MARKER):  # otherwise a run was interrupted, after its backup
+            backup_legacy_settings()
+            with open(MIGRATING_MARKER, "w", encoding="utf-8"):
+                pass
+
+    replaced = os.path.join(BASE_DIR, time.strftime("replaced-%Y%m%d-%H%M%S", time.gmtime()))
+
+    def place(src: str, dest: str) -> None:
+        if not os.path.lexists(src):
+            return
+        if os.path.isfile(src) and os.path.getsize(src) == 0:
+            os.unlink(src)  # older images created an empty schedule file
+            return
+        if os.path.lexists(dest):
+            if not legacy_set_up:  # only an older image's defaults: keep the current data
+                _move(src, os.path.join(replaced, "older", os.path.relpath(src, BASE_DIR)))
+                return
+            _move(dest, os.path.join(replaced, os.path.relpath(dest, PROFILE_ROOT)))
+        _move(src, dest)
+
+    os.makedirs(USER_CACHE_DIR, mode=0o700, exist_ok=True)
+    place(LEGACY_CRONTAB_FILE, CRONTAB_FILE)
+    for name in accounts + [".trace"]:
+        place(os.path.join(LEGACY_PROFILE_ROOT, name), os.path.join(PROFILE_ROOT, name))
+    for name in ("proxy.info", "bwrate.json", "language.txt", "theme.txt"):
+        place(os.path.join(CACHE_DIR, name), os.path.join(USER_CACHE_DIR, name))
+    # What is left are locks, PID files and temporary files; keep anything unexpected.
+    for root, _, files in os.walk(LEGACY_PROFILES):
+        for name in files:
+            if name.endswith((".lock", ".pid")):
+                os.unlink(os.path.join(root, name))
+    for root, _, _ in os.walk(LEGACY_PROFILES, topdown=False):
+        if not os.listdir(root):
+            os.rmdir(root)
+    if os.path.lexists(LEGACY_PROFILES):
+        _move(LEGACY_PROFILES, os.path.join(replaced, "older", "user_profile"))
+    # Last: it marks the older data as an account, should this run be interrupted.
+    place(LEGACY_USER_FILE, IDRIVEUSER_FILE)
+    for name in ("idriveuser.txt.lock", ".updateVersionInfo"):
+        if os.path.lexists(os.path.join(CACHE_DIR, name)):
+            os.unlink(os.path.join(CACHE_DIR, name))
+    if os.path.isdir(replaced):
+        print(f"[init] Files that were replaced or not needed are kept in {replaced}.")
+    return legacy_set_up
+
+
+def finish_migration() -> None:
+    """Let IDrive update the paths saved inside its settings, and check that it reads them.
+    With no older data left, its migration command only does that."""
+    try:
+        run_cmd([IDRIVE_BIN, "--utilities", "MIGRATETOHOME"], timeout=120)
+    except subprocess.TimeoutExpired:
+        print("[init] WARNING: IDrive took too long to update its settings; it does so later by itself.", file=sys.stderr)
+    user_id, _ = get_idriveuser_state()
+    cron_data, _ = decrypt_json_file(CRONTAB_FILE)
+    if os.path.exists(MIGRATING_MARKER):
+        os.unlink(MIGRATING_MARKER)
+    if user_id:
+        print(f"[init] Settings moved; schedule: {get_cron_status(cron_data, user_id) or 'none'}.")
+    else:
+        print("[init] WARNING: the older settings were moved, but no account could be read from them.", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -371,6 +711,18 @@ def cmd_prepare(quiet: bool = False) -> int:
     if not os.path.isfile(ORIG_TAR):
         print(f"[init] ERROR: Missing base archive {ORIG_TAR}", file=sys.stderr)
         return 1
+    # 0. IDrive's config folder: on the volume, usable, and holding the data of older versions.
+    try:
+        check_root_ownership()
+        ensure_config_root()
+        migrated = migrate_legacy_layout()
+        fix_ownership()
+        ensure_machine_id()
+    except (UnsafeToStartError, OSError, subprocess.SubprocessError) as exc:
+        print(f"[init] ERROR: {exc}", file=sys.stderr)
+        return UNSAFE_TO_START_RC
+    if migrated or os.path.exists(MIGRATING_MARKER):
+        finish_migration()
     initialized = is_already_initialized()
     if not quiet and config_on_anonymous_volume():
         print(
@@ -407,10 +759,10 @@ def cmd_prepare(quiet: bool = False) -> int:
     # 3. Record the image's IDrive version as installed, and clear the "update available"
     #    marker, so IDrive treats this version as current.
     os.makedirs(CACHE_DIR, exist_ok=True)
-    os.makedirs(os.path.dirname(BASE_TRACE_FILE), exist_ok=True)
-    if not os.path.exists(BASE_TRACE_FILE):
-        open(BASE_TRACE_FILE, "w", encoding="utf-8").close()  # start.sh tails it
+    os.makedirs(USER_CACHE_DIR, mode=0o700, exist_ok=True)
     version = get_idrive_version()
+    if os.path.isfile(VERSION_FILE):
+        os.unlink(VERSION_FILE)  # IDrive leaves it read-only
     with open(VERSION_FILE, "w", encoding="utf-8") as fh:
         fh.write(version)
     if os.path.exists(UPDATE_INFO_FILE):
@@ -451,14 +803,14 @@ def cmd_prepare(quiet: bool = False) -> int:
 def collect_health_state() -> tuple[bool, str]:
     """(healthy, reason).
 
-    Always: IDrive's service (/etc/idrivecron) runs and the volume records the image's IDrive
+    Always: IDrive's service (`idrive --cron`) runs and the volume records the image's IDrive
     version. Once an account is set up, also: it is logged in (isLoggedin=1, which IDrive
     itself sets to 0 on any logout), its saved-password files exist (and both private key
     files, once either exists), its schedule is not INACTIVE, and its last
     FAILED_BACKUPS_UNHEALTHY scheduled backups did not all fail. Checking only the process
     is not enough: it keeps running after a logout, and while every backup fails.
 
-    Costs two decrypts (cache/idriveuser.txt, idrivecrontab.json).
+    Costs two decrypts (idriveuser.txt, idrivecrontab.json).
     """
     global _timed_out
     # idrivecron replaces itself with a new process at times, with a few seconds in between
@@ -469,7 +821,7 @@ def collect_health_state() -> tuple[bool, str]:
             _timed_out = True
             return False, "healthcheck budget exhausted"
         try:
-            if run_cmd(["pgrep", "-f", "/etc/idrivecron"], timeout=timeout).returncode == 0:
+            if run_cmd(["pgrep", "-f", CRON_PROCESS], timeout=timeout).returncode == 0:
                 break
         except subprocess.TimeoutExpired:
             _timed_out = True
@@ -611,6 +963,9 @@ FAILURE_PATTERNS = (
     r"failed to encode private key",
     r"account has been (?:blocked|cancell?ed|canceled|expired)",
     r"already logged in\. Logout using",
+    r"Authentication link has expired",
+    r"Device authentication was declined",
+    r"Relogin after approving this device",
 )
 
 # Failures that retrying with the same settings cannot fix: retrying only risks a lockout.
@@ -623,9 +978,22 @@ CREDENTIAL_ERRORS = (
     r"encryption verification failed",
     r"failed to encode private key",
     r"account has been (?:blocked|cancell?ed|canceled|expired)",
+    r"Device authentication was declined",
+)
+# IDrive starts every failed login with "Failed to authenticate user ..."; when the reason that
+# follows is the connection or IDrive's server, the credentials are fine and a retry helps.
+CONNECTION_ERRORS = (
+    r"failed to authenticate user[^\n]*\s(?:unable to connect|could not (?:connect|resolve)|connection|network|proxy|timed? ?out|server)",
 )
 # IDrive's own lockouts: wait the maximum backoff before trying again.
-RATE_LIMIT_ERRORS = (r"exceeded the number of attempts", r"maximum count for receiving OTP", r"RATE_LIMITER_BLOCKED")
+RATE_LIMIT_ERRORS = (
+    r"exceeded the number of attempts",
+    r"maximum count for receiving OTP",
+    r"RATE_LIMITER_BLOCKED",
+    # IDrive 3.18 can ask the owner to approve the device by a link; do not send those often.
+    r"Authentication link has expired",
+    r"Relogin after approving this device",
+)
 
 # Record of automated login attempts on the config volume. Plain JSON without secrets: times,
 # counts, the last error, a salted hash of the settings (to notice when they change) and the
@@ -648,6 +1016,8 @@ class LoginResult:
 
 def classify_failure(output: str) -> str:
     """'credentials', 'rate-limited' or 'error' for a failed login transcript."""
+    if any(re.search(p, output, re.I) for p in CONNECTION_ERRORS) and "invalid username or password" not in output.lower():
+        return "error"
     if any(re.search(p, output, re.I) for p in CREDENTIAL_ERRORS):
         return "credentials"
     if any(re.search(p, output, re.I) for p in RATE_LIMIT_ERRORS):
@@ -1012,11 +1382,10 @@ def parse_device_table(text: str) -> list[tuple[str, str]]:
 
 def stop_idrive_daemons() -> None:
     """Stop any stray IDrive background services spawned by interactive commands."""
-    for pat in ("/etc/idrivecron", "/opt/IDriveForLinux/"):
-        run_cmd(["pkill", "-TERM", "-f", pat], timeout=5)
-    time.sleep(1.0)
-    for pat in ("/etc/idrivecron", "/opt/IDriveForLinux/"):
-        run_cmd(["pkill", "-KILL", "-f", pat], timeout=5)
+    for sig in ("-TERM", "-KILL"):
+        run_cmd(["pkill", sig, "-f", "/opt/IDriveForLinux/"], timeout=5)
+        if sig == "-TERM":
+            time.sleep(1.0)
 
 
 def match_device_sno(rows: list[tuple[str, str]], target: str) -> str | None:
@@ -1467,7 +1836,7 @@ def cmd_reset_login() -> int:
 # ---------------------------------------------------------------------------------------------
 # job-summaries: one line per finished job in `docker logs`
 # ---------------------------------------------------------------------------------------------
-# Each job writes a log under user_profile/root/<account>/<Type>/<Set>/LOGS/ named
+# Each job writes a log under .config/idrive/<account>/<Type>/<Set>/LOGS/ named
 # <start epoch>_<Success|Failure|...|Running>_<Manual|Scheduled>, ending in a [SUMMARY:] block.
 JOB_LOGS_GLOB = os.path.join(PROFILE_ROOT, "*", "*", "*", "LOGS", "*")
 # Which job logs were already reported. Kept in the container (not the volume): after a

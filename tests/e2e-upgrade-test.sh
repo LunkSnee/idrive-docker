@@ -166,11 +166,16 @@ for img in "$@"; do
         "$img" >/dev/null
 
     wait_healthy "$cname"
+    if [ "$STEP" -gt 1 ]; then
+        # The login must come from the volume. A new one would hide that the upgrade lost it.
+        startup_log=$(docker logs "$cname" 2>&1)
+        grep -q "Summary:.* configured=True logged_in=True" <<<"$startup_log" || { scrub <<<"$startup_log" >&2; echo "ERROR: the login was lost" >&2; exit 1; }
+    fi
 
     if [ "$STEP" -eq 1 ]; then
         docker exec "$cname" /bin/bash -c '
         set -euo pipefail
-        acct_dir=$(find /opt/IDriveForLinux/idriveIt/user_profile/root -mindepth 1 -maxdepth 1 -type d ! -name ".*" | head -n 1)
+        acct_dir=$(dirname "$(find /opt/IDriveForLinux/idriveIt/.config /opt/IDriveForLinux/idriveIt/user_profile -name CONFIGURATION_FILE 2>/dev/null | head -n 1)")
         printf "/source/e2e\n" > /tmp/bkset.txt
         /opt/IDriveForLinux/bin/idrive --utilities ENCRYPT /tmp/bkset.txt "$acct_dir/Backup/DefaultBackupSet/BackupsetFile.enc" >/dev/null
         rm -f /tmp/bkset.txt
@@ -187,7 +192,7 @@ for img in "$@"; do
 
     docker exec "$cname" /bin/bash -c '
     set -euo pipefail
-    acct_dir=$(find /opt/IDriveForLinux/idriveIt/user_profile/root -mindepth 1 -maxdepth 1 -type d ! -name ".*" | head -n 1)
+    acct_dir=$(dirname "$(find /opt/IDriveForLinux/idriveIt/.config /opt/IDriveForLinux/idriveIt/user_profile -name CONFIGURATION_FILE 2>/dev/null | head -n 1)")
     latest=$(ls -1t "$acct_dir/Backup/DefaultBackupSet/LOGS" | head -n 1)
     [ -n "$latest" ] || { echo "No backup log generated" >&2; exit 1; }
     log_path="$acct_dir/Backup/DefaultBackupSet/LOGS/$latest"

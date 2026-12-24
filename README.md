@@ -183,7 +183,7 @@ While a job is running (at `full` or `info`), a progress line is printed when th
 | `info` (default) | Only new lines, dropping IDrive's bulk output: the backup set listing (1,000 files per message), the file watcher's chatter (`Starting rescan`, `dir add event`, bare file paths that report no error), and per-batch fork/debug lines. |
 | `summary` | Only new trace lines reporting errors or logouts, plus finished `[job]` summary lines (`docker logs` reads as a backup history). |
 
-IDrive's complete logs remain on the config volume (`user_profile/root/<account>/.trace/` and `.../LOGS/`, also viewable via `docker exec -it idrive idrive --logs`).
+IDrive's complete logs remain on the config volume (`.config/idrive/<account>/.trace/` and `.../LOGS/`, also viewable via `docker exec -it idrive idrive --logs`).
 
 ## Upgrading
 
@@ -193,7 +193,9 @@ IDrive's complete logs remain on the config volume (`user_profile/root/<account>
 docker compose pull && docker compose up -d
 ```
 
-**From older versions of this image** (before automated login and layout changes): your existing config volume and login carry over unchanged. Note that `docker-compose.yml` and `docker-compose-mounts.yml` were consolidated into [`compose.yaml`](compose.yaml), and the build context moved from `idrive/build/` to the repository root (`Dockerfile`).
+**To IDrive 3.18 from any older image:** the same two commands, with the same mount. IDrive 3.18 keeps its data in a new folder; the container moves your login, settings, schedule and logs there on the volume at the first start. To go back to 3.17.3 afterwards, first unpack the saved settings: see [docs/idrive-3.18.md](docs/idrive-3.18.md).
+
+**From images before automated login:** note that `docker-compose.yml` and `docker-compose-mounts.yml` were consolidated into [`compose.yaml`](compose.yaml), and the build context moved from `idrive/build/` to the repository root (`Dockerfile`).
 
 **Moving to a new host or empty config volume:** your backed-up files in the cloud stay intact. Copy the config volume to preserve everything seamlessly, or start fresh with the same `hostname` and reconnect to your existing backup location via `idrive --account-setting` (or `IDRIVE_BACKUP_LOCATION`).
 
@@ -209,28 +211,31 @@ docker compose pull && docker compose up -d
 | `RMSH is empty in CONFIGURATION_FILE` | Logins created by older IDrive releases lack `RMSH`, which IDrive `3.17.1+` validates; run `docker exec -it idrive idrive --login` once. |
 | Log says `automated login paused after: ...` | Fix the password, 2FA key, or setting and restart, or run `docker exec idrive idrive-init.py reset-login && docker restart idrive`. |
 | Container exited with code `3` | Expected when the watchdog restarts the container to recover a dropped session via automated login. |
+| Container exited with code `4` | The config volume cannot be used safely with IDrive 3.18 (for example an SMB share that cannot hold files owned by root). Nothing was started; the log says what to change, see [docs/idrive-3.18.md](docs/idrive-3.18.md#when-the-container-refuses-to-start-exit-code-4). |
 | `two-factor code was rejected` | Check `IDRIVE_TOTP_SECRET` and verify the host clock is NTP-synced. |
 
 ## The config volume
 
-`/opt/IDriveForLinux/idriveIt` holds everything IDrive persists: the active login (`cache/idriveuser.txt`), schedules (`idrivecrontab.json`), and per-account settings, obfuscated saved passwords, backup sets, excludes, and job logs (`user_profile/root/<account>/`). Always mount `/opt/IDriveForLinux/idriveIt` as a whole (named volume or host bind mount) — mounting only a subdirectory loses login or schedule state.
+`/opt/IDriveForLinux/idriveIt` holds everything IDrive persists: the active login (`.config/idrive/cache/idriveuser.txt`), schedules (`.config/idrive/idrivecrontab.json`), and per-account settings, obfuscated saved passwords, backup sets, excludes, and job logs (`.config/idrive/<account>/`). IDrive finds them through the link `/root/.config`. Always mount `/opt/IDriveForLinux/idriveIt` as a whole (named volume or host bind mount) — mounting only a subdirectory loses login or schedule state.
 
-Without a mount, Docker creates an anonymous volume for the `VOLUME` declaration, which `docker compose down` or `docker rm -v` deletes; the container warns at startup when this happens. Because IDrive's saved passwords live inside this folder, restrict host permissions on bind mounts. The container runs as `root` because `idrivecron` refuses to run as a non-root user; keep backup source mounts read-only (`:ro`).
+Without a mount, Docker creates an anonymous volume for the `VOLUME` declaration, which `docker compose down` or `docker rm -v` deletes; the container warns at startup when this happens. Because IDrive's saved passwords live inside this folder, restrict host permissions on bind mounts. The files must belong to `root` (IDrive 3.18 skips others; the container corrects the owner at start), so SMB shares and NFS with `root_squash` do not work. The container runs as `root` because IDrive's scheduler refuses to run as another user; keep backup source mounts read-only (`:ro`).
 
 ## How it works
 
-At every container start, [`docker/start.sh`](docker/start.sh) runs [`docker/idrive-init.py`](docker/idrive-init.py) `prepare` before starting `/etc/idrivecron`:
+At every container start, [`docker/start.sh`](docker/start.sh) runs [`docker/idrive-init.py`](docker/idrive-init.py) `prepare` before starting `idrive --cron`:
 
+- **Data of older versions:** moved to the folder IDrive 3.18 uses, on the same volume, after saving a copy of the settings. IDrive's own migration loses the schedule in a container, so it never gets to run ([details](docs/idrive-3.18.md)).
+- **No machine ID:** IDrive 3.18 encrypts its settings with `/etc/machine-id`, and could not read them in a new container. The image has none; if you mount one, it is remembered on the volume.
 - **Boot time (`UPTIME`):** IDrive records the host boot time and logs out (`dashboard_uptime`) when it changes for accounts not on WebSocket remote management (`RMWS != yes`). `prepare` writes the current boot time first so host reboots do not trigger a logout.
 - **Self-update disabled:** `AUTOSOFTWAREUPDATE` and scheduled `--launch-update` jobs are turned off because in-container self-updates log the account out and only patch the container layer rather than the image.
-- **Version and install markers:** `cache/version` is synced to the image's IDrive version, `cache/.updateVersionInfo` is removed, and `inst.track` is excluded/removed once an account is initialized (leaving `inst.track` causes `--account-setting` to wipe schedules).
+- **Version and install markers:** `cache/version` is synced to the image's IDrive version, `.updateVersionInfo` is removed, and `inst.track` is excluded/removed once an account is initialized (leaving `inst.track` causes `--account-setting` to wipe schedules).
 - **Transfer helpers and locks:** missing defaults are restored from `/opt/IDriveForLinux/idriveIt.orig.tar.gz`, `idevsutil*` binaries are refreshed to match the image, and stale `.lock`/`.pid` files from unclean stops are removed.
 
-The image is built in a single stage on `debian:trixie-slim`. It installs only runtime packages, satisfies the IDrive installer with a temporary `crontab` stub removed in the same layer (avoiding `cron` and `systemd`, since IDrive runs `/etc/idrivecron`), omits `locales` (`C.UTF-8` is built into Debian) and `unzip`, packs the default configuration into `idriveIt.orig.tar.gz`, and strips installer caches, non-Debian cron scripts, and by default Cloud Drive (`INCLUDE_CLOUD_DRIVE=false`; note that setting `INCLUDE_CLOUD_DRIVE=true` preserves IDrive's Cloud Drive files, though FUSE host packages such as `fuse3` are not installed in the lean image).
+The image is built in a single stage on `debian:trixie-slim`. It installs only runtime packages, satisfies the IDrive installer with a temporary `crontab` stub removed in the same layer (avoiding `cron` and `systemd`, since IDrive has its own scheduler), omits `locales` (`C.UTF-8` is built into Debian) and `unzip`, packs the default configuration into `idriveIt.orig.tar.gz`, and strips installer caches, non-Debian cron scripts, and by default Cloud Drive (`INCLUDE_CLOUD_DRIVE=false`; note that setting `INCLUDE_CLOUD_DRIVE=true` preserves IDrive's Cloud Drive files, though FUSE host packages such as `fuse3` are not installed in the lean image).
 
 ## Development
 
-Pull requests touching the image are built natively for `linux/amd64` and `linux/arm64` and verified with the offline smoke test before publishing.
+Pull requests touching the image are built natively for `linux/amd64` and `linux/arm64` and verified with the offline smoke and upgrade tests before publishing.
 
 Build locally from the repository root:
 
@@ -250,6 +255,9 @@ Run tests:
 ```bash
 # Offline smoke test (no IDrive account needed)
 ./tests/smoke-test.sh idrive-docker:local
+
+# Offline upgrade test from all older IDrive versions (or name some older images)
+./tests/upgrade-test.sh idrive-docker:local
 
 # Live test against IDrive's servers: fresh setup, UTF-8 backups, then upgrade chain
 ./tests/e2e-upgrade-test.sh idrive-docker:local

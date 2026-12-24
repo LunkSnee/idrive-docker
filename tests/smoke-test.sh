@@ -40,7 +40,9 @@ ver=$(docker run --rm --entrypoint /opt/IDriveForLinux/bin/idrive "$IMAGE" --ver
 echo "[1] idrive --version = $ver"
 
 # 2. The image is the lean build: UTF-8 locale without the locales package, no system
-#    cron/systemd, and IDrive's Cloud Drive left out (unless EXPECT_CLOUD_DRIVE=true).
+#    cron/systemd, and IDrive's Cloud Drive left out (unless EXPECT_CLOUD_DRIVE=true). No machine
+#    ID (IDrive would encrypt its settings for this one container), and none of the links that
+#    IDrive 3.18 removes or skips.
 docker run --rm -e EXPECT_CLOUD_DRIVE="${EXPECT_CLOUD_DRIVE:-false}" --entrypoint bash "$IMAGE" -c '
 set -euo pipefail
 [ "$LANG" = C.UTF-8 ] && [ "$LC_ALL" = C.UTF-8 ]
@@ -49,6 +51,8 @@ command -v curl >/dev/null && command -v tar >/dev/null && command -v ifconfig >
 cd=/opt/IDriveForLinux/bin/Idrivelib/dependencies/cloud-drive
 if [ "$EXPECT_CLOUD_DRIVE" = true ]; then [ -d "$cd" ]; else [ ! -e "$cd" ]; fi
 [ -z "$(ls -A /opt/IDriveForLinux/idriveIt)" ]
+for f in /etc/machine-id /var/lib/dbus/machine-id /etc/idrivecron /etc/idrivecrontab.json; do [ ! -e "$f" ] && [ ! -L "$f" ]; done
+[ "$(readlink /root/.config)" = /opt/IDriveForLinux/idriveIt/.config ]
 ' || fail "lean image checks"
 echo "[2] Lean image: C.UTF-8, no cron/systemd/locales, Cloud Drive as expected"
 
@@ -64,12 +68,14 @@ wait_file "$c" /opt/IDriveForLinux/idriveIt/cache/version || fail "cache/version
 sleep 3
 docker exec -e EXPECT_VER="$ver" "$c" bash -c '
 set -euo pipefail
-pgrep -f /etc/idrivecron >/dev/null
+pgrep -f "^/opt/IDriveForLinux/bin/idrive --cron" >/dev/null
 [ -x /opt/IDriveForLinux/idriveIt/idevsutil ]
 [ "$(cat /opt/IDriveForLinux/idriveIt/cache/version)" = "$EXPECT_VER" ]
 [ "$(date +%Z)" = EST ] || [ "$(date +%Z)" = EDT ]
 tz=$(env -u TZ date +%Z); [ "$tz" = EST ] || [ "$tz" = EDT ]   # processes started without TZ
-[ ! -e /opt/IDriveForLinux/idriveIt/cache/.updateVersionInfo ]
+[ ! -e /opt/IDriveForLinux/idriveIt/.config/idrive/cache/.updateVersionInfo ]
+# IDrive found its config folder on the volume through the /root/.config link.
+[ "$(realpath /root/.config/idrive)" = /opt/IDriveForLinux/idriveIt/.config/idrive ]
 idrive-init.py healthcheck
 ' || fail "fresh start checks"
 echo "[3] Fresh volume: service running, volume populated, TZ applied (also without TZ), healthy while waiting for setup"
@@ -98,20 +104,20 @@ rc=$(docker inspect --format '{{.State.ExitCode}}' "$c")
 [ "$rc" = 0 ] || fail "expected exit code 0 after docker stop, got $rc"
 echo "[4] docker stop exits 0"
 
-# Seed a volume with a set-up account, written with IDrive's own ENCRYPT, as an older image
-# would leave it: seed_account <volume> <isLoggedin> <schedule status> <extra CONFIGURATION_FILE JSON>
+# Seed a volume with a set-up account, written with IDrive's own ENCRYPT, as an image with IDrive
+# 3.18 or later leaves it (tests/upgrade-test.sh covers the layout of older versions): seed_account <volume> <isLoggedin> <schedule status> <extra CONFIGURATION_FILE JSON>
 seed_account() {
     docker run --rm -i -v "$1:/opt/IDriveForLinux/idriveIt" --entrypoint bash "$IMAGE" -s "$2" "$3" "$4" <<'SEED'
 set -euo pipefail
 tar --skip-old-files -xzf /opt/IDriveForLinux/idriveIt.orig.tar.gz -C /opt/IDriveForLinux
 v=/opt/IDriveForLinux/idriveIt
-p="$v/user_profile/root/smokeuser"
-mkdir -p "$p/.userInfo" "$p/.trace"
+p="$v/.config/idrive/smokeuser"
+mkdir -p "$p/.userInfo" "$p/.trace" "$v/.config/idrive/cache"
 for f in IDPWD IDENPWD IDPWD_SCH; do printf dummy > "$p/.userInfo/$f"; done
 enc() { printf '%s' "$1" > /tmp/plain.json; /opt/IDriveForLinux/bin/idrive --utilities ENCRYPT /tmp/plain.json "$2" >/dev/null; }
-enc "{\"root\":{\"isLoggedin\":$1,\"userid\":\"smokeuser\"}}" "$v/cache/idriveuser.txt"
+enc "{\"root\":{\"isLoggedin\":$1,\"userid\":\"smokeuser\"}}" "$v/.config/idrive/cache/idriveuser.txt"
 enc "{\"USERNAME\":{\"VALUE\":\"smokeuser\"},\"ENCRYPTIONTYPE\":{\"VALUE\":\"DEFAULT\"},\"RMSH\":{\"VALUE\":\"x\"}$3}" "$p/CONFIGURATION_FILE"
-enc "{\"root\":{\"smokeuser\":{\"autoinstall\":{\"cmd\":\"idrive --launch-update silent\",\"settings\":{\"status\":\"enabled\"}},\"otherInfo\":{\"settings\":{\"status\":\"$2\"}}}}}" "$v/idrivecrontab.json"
+enc "{\"root\":{\"smokeuser\":{\"autoinstall\":{\"cmd\":\"idrive --launch-update silent\",\"settings\":{\"status\":\"enabled\"}},\"otherInfo\":{\"settings\":{\"status\":\"$2\"}}}}}" "$v/.config/idrive/idrivecrontab.json"
 rm -f /tmp/plain.json
 SEED
 }
@@ -125,7 +131,7 @@ d = json.load(open("/dev/shm/s.json"))
 print(eval(sys.argv[2], {"d": d}))' "$2" "$3"
 }
 
-# 5. Upgrade: a volume as an older image leaves it (stale boot time, self-update on, IDrive's
+# 5. Upgrade: a volume as an earlier image leaves it (stale boot time, self-update on, IDrive's
 #    install and update markers, a lock from an unclean stop, an old version) comes out fixed.
 vol="${RUN_ID}-upg"
 c="${RUN_ID}-upg"
@@ -134,24 +140,24 @@ VOLUMES+=("$vol")
 CONTAINERS+=("$c")
 seed_account "$vol" 1 ACTIVE ',"UPTIME":{"VALUE":"1999-01-01 00:00"},"AUTOSOFTWAREUPDATE":{"VALUE":1}'
 docker run --rm -v "$vol:/opt/IDriveForLinux/idriveIt" --entrypoint bash "$IMAGE" -c '
-v=/opt/IDriveForLinux/idriveIt; printf 1 > $v/inst.track; printf 3.16.0 > $v/cache/version
-printf 3.16.0 > $v/cache/.updateVersionInfo; printf 99999 > $v/user_profile/root/idrivecron.lock'
+v=/opt/IDriveForLinux/idriveIt; printf 1 > $v/inst.track; mkdir -p $v/cache; printf 3.16.0 > $v/cache/version
+printf 3.16.0 > $v/.config/idrive/cache/.updateVersionInfo; printf 99999 > $v/.config/idrive/dashboard.pid'
 docker run -d --name "$c" -e TZ=:America/New_York -v "$vol:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
 sleep 8
 docker exec -e EXPECT_VER="$ver" "$c" bash -c '
 set -euo pipefail
 v=/opt/IDriveForLinux/idriveIt
 tz=$(env -u TZ date +%Z); [ "$tz" = EST ] || [ "$tz" = EDT ]   # TZ with glibc'"'"'s leading colon
-[ ! -e $v/inst.track ] && [ ! -e $v/cache/.updateVersionInfo ]
+[ ! -e $v/inst.track ] && [ ! -e $v/.config/idrive/cache/.updateVersionInfo ]
 [ "$(cat $v/cache/version)" = "$EXPECT_VER" ]
-[ "$(cat $v/user_profile/root/idrivecron.lock 2>/dev/null)" != 99999 ]
+[ "$(cat $v/.config/idrive/dashboard.pid 2>/dev/null)" != 99999 ]
 idrive-init.py healthcheck
 ' || fail "upgrade: markers, version, lock or health"
-cfg=/opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/CONFIGURATION_FILE
+cfg=/opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/CONFIGURATION_FILE
 boot=$(docker exec "$c" bash -c 'who -b | awk "{\$1=\"\"; \$2=\"\"; print \$0}" | date "+%Y-%m-%d %H:%M" -f -')
 [ "$(read_state "$c" "$cfg" 'd["UPTIME"]["VALUE"]')" = "$boot" ] || fail "upgrade: UPTIME not synced to the boot time ($boot)"
 [ "$(read_state "$c" "$cfg" 'd["AUTOSOFTWAREUPDATE"]["VALUE"]')" = 0 ] || fail "upgrade: self-update still on"
-[ "$(read_state "$c" /opt/IDriveForLinux/idriveIt/idrivecrontab.json 'd["root"]["smokeuser"]["autoinstall"]["settings"]["status"]')" = disabled ] \
+[ "$(read_state "$c" /opt/IDriveForLinux/idriveIt/.config/idrive/idrivecrontab.json 'd["root"]["smokeuser"]["autoinstall"]["settings"]["status"]')" = disabled ] \
     || fail "upgrade: scheduled self-update still enabled"
 echo "[5] Upgrade: boot time synced, self-update off, markers and stale lock cleared, healthy"
 
@@ -162,28 +168,28 @@ unhealthy_after() {  # unhealthy_after <description> <command run in the contain
 }
 # shellcheck disable=SC2016  # expanded inside the container, not here
 enc='enc() { printf "%s" "$1" > /tmp/p; /opt/IDriveForLinux/bin/idrive --utilities ENCRYPT /tmp/p "$2" >/dev/null; }'
-unhealthy_after "logout" "$enc; enc '{\"root\":{\"isLoggedin\":0,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/cache/idriveuser.txt"
+unhealthy_after "logout" "$enc; enc '{\"root\":{\"isLoggedin\":0,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/.config/idrive/cache/idriveuser.txt"
 # A logout makes idrivecron replace itself with a new process; the container must survive that.
 sleep 15
 [ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "container stopped when idrivecron restarted itself"
-docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":1,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/cache/idriveuser.txt"
+docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":1,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/.config/idrive/cache/idriveuser.txt"
 docker exec "$c" idrive-init.py healthcheck || fail "health check failed after logging back in"
-unhealthy_after "missing IDPWD" "mv /opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/.userInfo/IDPWD /tmp/"
-docker exec "$c" mv /tmp/IDPWD /opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/.userInfo/
+unhealthy_after "missing IDPWD" "mv /opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/.userInfo/IDPWD /tmp/"
+docker exec "$c" mv /tmp/IDPWD /opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/.userInfo/
 # A private-key account has two more saved files; losing one of them is unhealthy. (IDrive logged
 # out by itself while IDPWD was missing, so log back in first.)
-docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":1,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/cache/idriveuser.txt"
-docker exec "$c" bash -c 'u=/opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/.userInfo
+docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":1,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/.config/idrive/cache/idriveuser.txt"
+docker exec "$c" bash -c 'u=/opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/.userInfo
 for f in IDPVT IDPVT_SCH; do printf dummy > "$u/$f"; done; idrive-init.py healthcheck' ||
     fail "health check failed with private key files present"
-unhealthy_after "a missing private key file" "rm /opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/.userInfo/IDPVT_SCH"
-docker exec "$c" rm /opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/.userInfo/IDPVT
+unhealthy_after "a missing private key file" "rm /opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/.userInfo/IDPVT_SCH"
+docker exec "$c" rm /opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/.userInfo/IDPVT
 docker exec "$c" idrive-init.py healthcheck || fail "health check failed without private key files"
 # Three finished scheduled backups that failed in a row make it unhealthy. Manual jobs, IDrive's
 # negative failed count on a backup that worked, and a newer success do not.
 docker exec "$c" bash -c '
 set -euo pipefail
-l=/opt/IDriveForLinux/idriveIt/user_profile/root/smokeuser/Backup/DefaultBackupSet/LOGS
+l=/opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/Backup/DefaultBackupSet/LOGS
 mkdir -p "$l"
 job() { printf "[SUMMARY:]\nFiles considered for backup : 10\nFiles backed up now : 0\nFiles failed to backup : %s\n" "$3" > "$l/$1_$2"; }
 job 1795000001 Failure_Scheduled 5; job 1795000002 Failure_Scheduled 5; job 1795000003 Failure_Manual 5
@@ -198,7 +204,7 @@ job 1795000009 Success_Scheduled 0
 idrive-init.py healthcheck
 rm -rf "$l"
 ' || fail "health check and failed scheduled backups"
-unhealthy_after "INACTIVE schedule" "$enc; enc '{\"root\":{\"smokeuser\":{\"otherInfo\":{\"settings\":{\"status\":\"INACTIVE\"}}}}}' /opt/IDriveForLinux/idriveIt/idrivecrontab.json"
+unhealthy_after "INACTIVE schedule" "$enc; enc '{\"root\":{\"smokeuser\":{\"otherInfo\":{\"settings\":{\"status\":\"INACTIVE\"}}}}}' /opt/IDriveForLinux/idriveIt/.config/idrive/idrivecrontab.json"
 echo "[6] Health check catches a logout, missing password/private keys, failing backups and an INACTIVE schedule"
 
 # 7. When IDrive hangs, the health check still ends within its budget, inside Docker's
@@ -287,7 +293,7 @@ wait_file "$c" /opt/IDriveForLinux/idriveIt/cache/version || fail "cache/version
 sleep 3
 docker exec "$c" bash -c '
 set -euo pipefail
-pid=$(pgrep -f /etc/idrivecron | head -n 1)
+pid=$(pgrep -f "^/opt/IDriveForLinux/bin/idrive --cron" | head -n 1)
 ! tr "\0" "\n" < "/proc/$pid/environ" | grep -qE "^IDRIVE_(PASSWORD|ENCRYPTION_KEY|TOTP_SECRET)="
 ! idrive-init.py healthcheck 2>/dev/null
 ! IDRIVE_ACCOUNT_FILE=/run/secrets/x idrive-init.py healthcheck 2>/dev/null
@@ -304,6 +310,10 @@ m = importlib.util.module_from_spec(spec); sys.modules["m"] = m; spec.loader.exe
 m.CACHE_DIR = "/tmp"; m.LOGIN_STATE_FILE = "/tmp/autologin-state.json"
 assert [m.backoff_seconds(n) for n in range(9)] == [0, 300, 600, 1200, 2400, 4800, 9600, 19200, 21600]
 assert m.classify_failure("Error: Invalid username or Password") == "credentials"
+assert m.classify_failure("Failed to authenticate user \"x\". Invalid username or Password. Please try again.") == "credentials"
+assert m.classify_failure("Failed to authenticate user \"server-1\".") == "credentials"
+# a passing server error (seen live) must be retried, not pause automated login for good
+assert m.classify_failure("Failed to authenticate user \"x\". Unable to connect to the server(404). Please try again.") == "error"
 assert m.classify_failure("RATE_LIMITER_BLOCKED") == "rate-limited"
 assert m.classify_failure("Connection timed out") == "error"
 st = {}
@@ -324,9 +334,9 @@ assert m.backoff_seconds(st["failures"]) == 21600 and m.load_login_state() == st
 docker run --rm -e IDRIVE_ACCOUNT=smokeuser -e IDRIVE_PASSWORD=unused --entrypoint bash "$IMAGE" -c '
 set -uo pipefail
 v=/opt/IDriveForLinux/idriveIt; tar -xzf /opt/IDriveForLinux/idriveIt.orig.tar.gz -C /opt/IDriveForLinux
-p=$v/user_profile/root/smokeuser; mkdir -p "$p/.userInfo"; printf garbage > "$p/CONFIGURATION_FILE"
+p=$v/.config/idrive/smokeuser; mkdir -p "$p/.userInfo" "$v/.config/idrive/cache"; printf garbage > "$p/CONFIGURATION_FILE"
 printf "%s" "{\"root\":{\"isLoggedin\":0,\"userid\":\"smokeuser\"}}" > /tmp/p
-/opt/IDriveForLinux/bin/idrive --utilities ENCRYPT /tmp/p "$v/cache/idriveuser.txt" >/dev/null
+/opt/IDriveForLinux/bin/idrive --utilities ENCRYPT /tmp/p "$v/.config/idrive/cache/idriveuser.txt" >/dev/null
 out=$(idrive-init.py autologin 2>&1) && exit 1
 grep -q "will retry in 5 min" <<<"$out" || { echo "$out" >&2; exit 1; }
 out=$(idrive-init.py autologin 2>&1) && exit 1
@@ -347,7 +357,7 @@ docker run -d --name "$c" -e IDRIVE_ACCOUNT=smokeuser -e IDRIVE_PASSWORD=unused 
 sleep 10
 logs_contain "$c" "Account already logged in" || fail "autologin did not skip a logged-in account"
 [ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "watchdog restarted a healthy session"
-docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":0,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/cache/idriveuser.txt"
+docker exec "$c" bash -c "$enc; enc '{\"root\":{\"isLoggedin\":0,\"userid\":\"smokeuser\"}}' /opt/IDriveForLinux/idriveIt/.config/idrive/cache/idriveuser.txt"
 for _ in $(seq 1 30); do
     [ "$(docker inspect --format '{{.State.Running}}' "$c")" = false ] && break
     sleep 1
@@ -379,9 +389,12 @@ echo "[12] A paused login blocks watchdog restarts; reset-login clears it"
 # 13. Job summaries: a real IDrive job log (tests/fixtures) gives one [job] line, each job is
 #     reported once, and running jobs are skipped.
 FIXTURES="$(cd "$(dirname "$0")" && pwd)/fixtures"
-docker run --rm -v "$FIXTURES:/fixtures:ro" --entrypoint bash "$IMAGE" -c '
+vol="${RUN_ID}-fixtures"   # copied, not bind-mounted: works with a remote Docker daemon too
+VOLUMES+=("$vol")
+tar -C "$FIXTURES" -c . | docker run --rm -i -v "$vol:/fixtures" --entrypoint tar "$IMAGE" -x -C /fixtures
+docker run --rm -v "$vol:/fixtures:ro" --entrypoint bash "$IMAGE" -c '
 set -euo pipefail
-logs=/opt/IDriveForLinux/idriveIt/user_profile/root/user/Backup/DefaultBackupSet/LOGS
+logs=/opt/IDriveForLinux/idriveIt/.config/idrive/user/Backup/DefaultBackupSet/LOGS
 mkdir -p "$logs"
 [ -z "$(IDRIVE_LOG_LEVEL=summary idrive-init.py job-summaries)" ]                       # first call: nothing old reported
 cp /fixtures/1795729183_Success_Manual "$logs/"
@@ -428,7 +441,7 @@ rm -f /tmp/idrive-job-summaries.json                            # as if 10 minut
 [ -z "$(idrive-init.py job-summaries | grep running || true)" ] # job process gone: no progress line
 
 # Multi-word job type (LocalBackup) parses considered count and End Time.
-local_logs=/opt/IDriveForLinux/idriveIt/user_profile/root/user/LocalBackup/DefaultLocalSet/LOGS
+local_logs=/opt/IDriveForLinux/idriveIt/.config/idrive/user/LocalBackup/DefaultLocalSet/LOGS
 mkdir -p "$local_logs"
 cat > "$local_logs/1795749999_Success_Scheduled" <<'\''LOCAL'\''
 [SUMMARY:]
@@ -446,7 +459,7 @@ python3 - <<'\''PY'\''
 import contextlib, importlib.util, io, json, os, sys
 spec = importlib.util.spec_from_file_location("m", "/usr/local/bin/idrive-init.py")
 m = importlib.util.module_from_spec(spec); sys.modules["m"] = m; spec.loader.exec_module(m)
-logs = "/opt/IDriveForLinux/idriveIt/user_profile/root/user/Backup/DefaultBackupSet/LOGS"
+logs = "/opt/IDriveForLinux/idriveIt/.config/idrive/user/Backup/DefaultBackupSet/LOGS"
 fixture = open("/fixtures/1795729183_Success_Manual").read()
 base = int(json.load(open("/tmp/idrive-job-summaries.json"))["since"]) + 10
 for i in range(505):
@@ -470,6 +483,7 @@ echo "[13] Job summaries: one line per finished job from its [SUMMARY:] block, p
 # 14. IDRIVE_LOG_LEVEL filters IDrive's trace logs (the container's own messages always pass).
 trace_lines='[2026/11/26 02:10:01][root][&backup][Line: 1] Prepare file list...
 [2026/11/26 02:10:01][root][&utilities][Line: 1] Starting rescan
+[2026/11/26 02:10:01][root][Common.pm][Line: 1] No usable machine id, file data is not AES encrypted
 [2026/11/26 02:10:01][root][&utilities][Line: 1] dir add event, trigger scan
 [2026/11/26 02:10:01][root][&utilities][Line: 1] /source/1/photo.jpg
 [2026/11/26 02:10:01][root][&utilities][Line: 1] /source/1/job/ERROR
@@ -481,7 +495,7 @@ trace_lines='[2026/11/26 02:10:01][root][&backup][Line: 1] Prepare file list...
 [2026/11/26 02:10:02][root][&backup][Line: 1] /source/1/secret.db: Permission denied
 [2026/11/26 02:10:02][root][&dashboard][Line: 1] password mismatch
 [2026/11/26 02:10:02][root][&dashboard][Line: 1] Connection timed out
-[2026/11/26 02:10:02][root][&backup][Line: 1] unable to open file : /opt/IDriveForLinux/idriveIt/user_profile/root/u/Backup/DefaultBackupSet/error.txt
+[2026/11/26 02:10:02][root][&backup][Line: 1] unable to open file : /opt/IDriveForLinux/idriveIt/.config/idrive/u/Backup/DefaultBackupSet/error.txt
 [2026/11/26 02:10:03][root][&logout][Line: 1] call to normal logout'
 for level in full info summary; do
     c="${RUN_ID}-log-$level"
@@ -490,21 +504,21 @@ for level in full info summary; do
     VOLUMES+=("$vol")
     # An old line already in the log: only full replays it at start.
     docker run --rm -v "$vol:/opt/IDriveForLinux/idriveIt" --entrypoint sh "$IMAGE" -c '
-        mkdir -p /opt/IDriveForLinux/idriveIt/user_profile/root/.trace
-        echo "[2026/04/30 09:29:04][root][Common.pm][Line: 1] CURL-ERROR: old error" > /opt/IDriveForLinux/idriveIt/user_profile/root/.trace/traceLog.txt'
+        mkdir -p /opt/IDriveForLinux/idriveIt/.config/idrive/.trace
+        echo "[2026/04/30 09:29:04][root][Common.pm][Line: 1] CURL-ERROR: old error" > /opt/IDriveForLinux/idriveIt/.config/idrive/.trace/traceLog.txt'
     docker run -d --name "$c" -e IDRIVE_LOG_LEVEL="$level" -v "$vol:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
     sleep 4
-    docker exec -i "$c" sh -c 'cat >> /opt/IDriveForLinux/idriveIt/user_profile/root/.trace/traceLog.txt' <<<"$trace_lines"
+    docker exec -i "$c" sh -c 'cat >> /opt/IDriveForLinux/idriveIt/.config/idrive/.trace/traceLog.txt' <<<"$trace_lines"
     sleep 2
     logs=$(docker logs "$c" 2>&1)
     seen=""
-    for msg in "old error" "Prepare file list" "Starting rescan" "dir add event" "photo.jpg" "job/ERROR" "backupset contents" \
+    for msg in "old error" "Prepare file list" "Starting rescan" "dir add event" "No usable machine id" "photo.jpg" "job/ERROR" "backupset contents" \
                "listed-file.txt" "POSIX FORK" "line 1072" "failedFilescount" "Permission denied" "password mismatch" \
                "timed out" "unable to open file" "normal logout"; do
         grep -q -- "$msg" <<<"$logs" && seen="$seen${seen:+,}$msg"
     done
     case "$level" in
-        full) want="old error,Prepare file list,Starting rescan,dir add event,photo.jpg,job/ERROR,backupset contents,listed-file.txt,POSIX FORK,line 1072,failedFilescount,Permission denied,password mismatch,timed out,unable to open file,normal logout" ;;
+        full) want="old error,Prepare file list,Starting rescan,dir add event,No usable machine id,photo.jpg,job/ERROR,backupset contents,listed-file.txt,POSIX FORK,line 1072,failedFilescount,Permission denied,password mismatch,timed out,unable to open file,normal logout" ;;
         info) want="Prepare file list,failedFilescount,Permission denied,password mismatch,timed out,unable to open file,normal logout" ;;
         summary) want="Permission denied,password mismatch,timed out,normal logout" ;;
     esac

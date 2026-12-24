@@ -5,7 +5,8 @@ name: Build and Publish
 #            (new IDrive version, new Debian base image, a change in this repo, or a manual run);
 #            when building, get IDrive's installer from the Actions cache, downloading it only
 #            for a release not cached yet, so builds rarely depend on IDrive's servers
-#   verify:  build each architecture on a native runner and run tests/smoke-test.sh against it
+#   verify:  build each architecture on a native runner and run tests/smoke-test.sh
+#            and tests/upgrade-test.sh against it
 #   build-and-push-docker-image: publish the version tag (main only, after verify passed) and
 #            move :latest once the release is old enough (LATEST_MIN_AGE_DAYS)
 
@@ -361,6 +362,12 @@ jobs:
 
       - name: Smoke test
         run: ./tests/smoke-test.sh idrive-docker:smoke
+
+      # The first and last version with IDrive's older layout, and one in between.
+      - name: Upgrade test
+        run: |
+          repo=ghcr.io/lunksnee/idrive-docker
+          ./tests/upgrade-test.sh idrive-docker:smoke "$repo:3.11.0" "$repo:3.16.0" "$repo:3.17.3"
 
   build-and-push-docker-image:
     name: Build Docker image and push to repositories
