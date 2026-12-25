@@ -53,6 +53,9 @@ if [ "$EXPECT_CLOUD_DRIVE" = true ]; then [ -d "$cd" ]; else [ ! -e "$cd" ]; fi
 [ -z "$(ls -A /opt/IDriveForLinux/idriveIt)" ]
 for f in /etc/machine-id /var/lib/dbus/machine-id /etc/idrivecron /etc/idrivecrontab.json; do [ ! -e "$f" ] && [ ! -L "$f" ]; done
 [ "$(readlink /root/.config)" = /opt/IDriveForLinux/idriveIt/.config ]
+# As in a scheduled job: IDrive starts those without LD_LIBRARY_PATH. No output cancels the backup.
+printf "%s\n" --search --encode > /tmp/utf8.cmd
+[ -n "$(env -u LD_LIBRARY_PATH /opt/IDriveForLinux/bin/Idrivelib/dependencies/python/dashboard build_evs_encrypted_file_content /tmp/utf8.cmd)" ]
 ' || fail "lean image checks"
 echo "[2] Lean image: C.UTF-8, no cron/systemd/locales, Cloud Drive as expected"
 

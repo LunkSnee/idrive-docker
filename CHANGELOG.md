@@ -6,6 +6,8 @@ Changes that matter to people running the image. Every build is listed under [Re
 
 **Most people have nothing to change.** With one volume or folder mounted at `/opt/IDriveForLinux/idriveIt`, pull the image and recreate the container as usual. Login, settings, backup sets, schedule and logs carry over from every earlier image (IDrive 3.11.0 to 3.17.3).
 
+**On arm64, do not use `3.18.0-r1`:** its scheduled backups are canceled at once with `Failed to connect. Try again.` in the log, while the container stays healthy. `3.18.0-r2` fixes this. amd64 is not affected.
+
 The tags `3.18.0` and `3.18.0-r1` were published on 2026-12-25. `latest` moves to 3.18.0 about 7 days after IDrive's release of 2026-12-24.
 
 ### Check before upgrading
