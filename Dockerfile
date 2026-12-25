@@ -61,10 +61,15 @@ ARG INCLUDE_CLOUD_DRIVE=false
 
 # Install, trim, pack the config defaults, then check that the installed programs start.
 # - The installer refuses to run without `crontab`. IDrive brings its own scheduler
-#   (/etc/idrivecron), so a temporary stub satisfies the check without installing cron and
+#   (`idrive --cron`), so a temporary stub satisfies the check without installing cron and
 #   systemd and is removed in the same layer.
 # - The installer comes from the "installer" build context when given, otherwise from IDRIVE_URL
 #   via scripts/idrive-fetch.sh, which retries when IDrive's link answers with a web page.
+# - IDrive keeps its login, schedule and settings in /root/.config/idrive (3.18 and later); the
+#   link puts that on the config volume. /opt/IDriveForLinux/home is a spare home folder with the
+#   same link, for containers with a mount over /root (see ensure_config_root).
+# - No machine ID: with one, IDrive encrypts its settings for this one container
+#   (see ensure_machine_id).
 # - printf, not `echo -en`: RUN uses dash, whose echo prints -en literally. The installer is the
 #   last command in its pipe, so its exit status already fails the build.
 # hadolint ignore=DL4006
@@ -90,9 +95,10 @@ RUN --mount=type=bind,source=scripts/idrive-fetch.sh,target=/idrive-fetch.sh \
                /opt/IDriveForLinux/.config/cloud-drive && \
         if [ -d /opt/IDriveForLinux/.config ]; then rmdir --ignore-fail-on-non-empty /opt/IDriveForLinux/.config; fi; \
     fi && \
-    ln -s /opt/IDriveForLinux/idriveIt/idrivecrontab.json /etc/idrivecrontab.json && \
-    ln -s /opt/IDriveForLinux/bin/idrive /etc/idrivecron && \
-    : > /opt/IDriveForLinux/idriveIt/user_profile/root/.trace/traceLog.txt && \
+    rm -rf /root/.config /etc/idrivecron /etc/idrivecrontab.json /etc/machine-id /var/lib/dbus/machine-id && \
+    mkdir -m 0700 /opt/IDriveForLinux/home && \
+    ln -s /opt/IDriveForLinux/idriveIt/.config /root/.config && \
+    ln -s /opt/IDriveForLinux/idriveIt/.config /opt/IDriveForLinux/home/.config && \
     tar -czf /opt/IDriveForLinux/idriveIt.orig.tar.gz -C /opt/IDriveForLinux idriveIt && \
     /opt/IDriveForLinux/bin/idrive --version | tr -d '\r\n' > /opt/IDriveForLinux/.image_version && \
     test -s /opt/IDriveForLinux/.image_version && \
@@ -102,7 +108,7 @@ RUN --mount=type=bind,source=scripts/idrive-fetch.sh,target=/idrive-fetch.sh \
     fi && \
     # The defaults live in the archive; leaving them in the image as well would duplicate
     # the idevsutil programs (start.sh restores them into the volume).
-    rm -rf /opt/IDriveForLinux/idriveIt/*
+    rm -rf /opt/IDriveForLinux/idriveIt && mkdir /opt/IDriveForLinux/idriveIt
 
 WORKDIR /opt/IDriveForLinux/bin
 

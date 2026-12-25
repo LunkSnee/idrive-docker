@@ -5,7 +5,8 @@ name: Build and Publish
 #            (new IDrive version, new Debian base image, a change in this repo, or a manual run);
 #            when building, get IDrive's installer from the Actions cache, downloading it only
 #            for a release not cached yet, so builds rarely depend on IDrive's servers
-#   verify:  build each architecture on a native runner and run tests/smoke-test.sh against it
+#   verify:  build each architecture on a native runner and run tests/smoke-test.sh
+#            and tests/upgrade-test.sh against it
 #   build-and-push-docker-image: publish the version tag (main only, after verify passed) and
 #            move :latest once the release is old enough (LATEST_MIN_AGE_DAYS)
 
@@ -362,6 +363,10 @@ jobs:
       - name: Smoke test
         run: ./tests/smoke-test.sh idrive-docker:smoke
 
+      # From every published version with IDrive's older layout (3.11.0 to 3.17.3).
+      - name: Upgrade test
+        run: ./tests/upgrade-test.sh idrive-docker:smoke
+
   build-and-push-docker-image:
     name: Build Docker image and push to repositories
     needs: [decide, verify]
@@ -580,6 +585,7 @@ jobs:
             echo "- **IDrive for Linux:** \`$VERSION\` (released ${RELEASE_DATE:-unknown})"
             echo "- **Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_LOWERCASE }}:$REV_TAG\` (never moves) and \`:$VERSION\`"
             echo "- **Built because:** $REASON"
+            echo "- **Before you upgrade:** [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/CHANGELOG.md)"
             echo "- **\`:latest\` moved here:** ${PROMOTED:-false}"
             echo
           } > release-notes.md
