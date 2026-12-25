@@ -70,6 +70,8 @@ ARG INCLUDE_CLOUD_DRIVE=false
 #   same link, for containers with a mount over /root (see ensure_config_root).
 # - No machine ID: with one, IDrive encrypts its settings for this one container
 #   (see ensure_machine_id).
+# - ldconfig: IDrive's scheduler starts jobs without LD_LIBRARY_PATH. On arm64 its bundled Python
+#   then does not find its own OpenSSL, and every scheduled backup is canceled.
 # - printf, not `echo -en`: RUN uses dash, whose echo prints -en literally. The installer is the
 #   last command in its pipe, so its exit status already fails the build.
 # hadolint ignore=DL4006
@@ -103,8 +105,10 @@ RUN --mount=type=bind,source=scripts/idrive-fetch.sh,target=/idrive-fetch.sh \
     /opt/IDriveForLinux/bin/idrive --version | tr -d '\r\n' > /opt/IDriveForLinux/.image_version && \
     test -s /opt/IDriveForLinux/.image_version && \
     for bin in /opt/IDriveForLinux/idriveIt/idevsutil*; do "$bin" --help >/dev/null; done && \
+    echo /opt/IDriveForLinux/bin/Idrivelib/dependencies/python/lib > /etc/ld.so.conf.d/idrive.conf && \
+    ldconfig && \
     if [ -x /opt/IDriveForLinux/bin/Idrivelib/dependencies/python/dashboard ]; then \
-        /opt/IDriveForLinux/bin/Idrivelib/dependencies/python/dashboard -v >/dev/null; \
+        env -u LD_LIBRARY_PATH /opt/IDriveForLinux/bin/Idrivelib/dependencies/python/dashboard -v >/dev/null; \
     fi && \
     # The defaults live in the archive; leaving them in the image as well would duplicate
     # the idevsutil programs (start.sh restores them into the volume).
