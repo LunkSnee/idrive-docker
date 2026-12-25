@@ -45,7 +45,7 @@ Changing the tag alone is not enough: unpack `settings-before-3.18.tar.gz` first
 
 - The container stops with exit code 4, and says why, when starting IDrive could lose your settings.
 - Files in the config folder that belong to another user are given to `root` at each start.
-- A connection error during automated login is retried. Before, it paused automated login until you reset it.
+- A connection error during automated login is retried at once, then with growing pauses. Before, it paused automated login until you reset it. IDrive 3.18.0 often gets one: `Unable to connect to the server(404)`. If you log in by hand and see it, just try again.
 - The image has no `/etc/machine-id`, because IDrive 3.18 would encrypt its settings for that one container.
 
 Details and a step-by-step comparison with 3.17.3: [docs/idrive-3.18.md](docs/idrive-3.18.md).

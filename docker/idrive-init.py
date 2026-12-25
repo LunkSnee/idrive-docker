@@ -1094,11 +1094,16 @@ class LoginResult:
     category: str = ""  # "credentials", "config", "rate-limited" or "error" when not ok
     message: str = ""
     totp_counter: int | None = None  # last 2FA time step used, persisted across restarts
+    connection_error: bool = False  # IDrive's server did not answer properly: worth a retry at once
+
+
+def is_connection_error(output: str) -> bool:
+    return any(re.search(p, output, re.I) for p in CONNECTION_ERRORS) and "invalid username or password" not in output.lower()
 
 
 def classify_failure(output: str) -> str:
     """'credentials', 'rate-limited' or 'error' for a failed login transcript."""
-    if any(re.search(p, output, re.I) for p in CONNECTION_ERRORS) and "invalid username or password" not in output.lower():
+    if is_connection_error(output):
         return "error"
     if any(re.search(p, output, re.I) for p in CREDENTIAL_ERRORS):
         return "credentials"
@@ -1613,6 +1618,10 @@ def _report_failure(state: dict[str, Any], rc: int, out: str, logged_in: int, cm
         category = "config"
     elif state["totp_failed"]:
         msg, category = "two-factor code was rejected after retry; verify IDRIVE_TOTP_SECRET and the host clock", "credentials"
+    elif is_connection_error(out):
+        line = next(ln.strip() for ln in out.splitlines() if is_connection_error(ln))
+        print(f"[autologin] {line}", file=sys.stderr)
+        return LoginResult(False, "error", line, state["last_totp_counter"], connection_error=True)
     else:
         category = classify_failure(out)
         msg = f"idrive {cmd} failed (rc={rc}, logged_in={logged_in}, cause={category})"
@@ -1745,6 +1754,20 @@ def read_login_settings() -> LoginSettings | None:
     return LoginSettings(account, password, enc_type, enc_key, totp_spec, backup_loc, totp_raw, secrets)
 
 
+def login_with_retries(flow, s: LoginSettings, last_totp_counter: int | None, pause_s: float = 5) -> LoginResult:
+    """Run a login flow, and up to twice more when the connection failed. In tests about one login
+    in three with IDrive 3.18.0 got "Unable to connect to the server(404)"; the next one worked."""
+    result = flow(s, last_totp_counter)
+    for _ in range(2):
+        if result.ok or not result.connection_error:
+            break
+        print("[autologin] Trying again...", file=sys.stderr)
+        stop_idrive_daemons()
+        time.sleep(pause_s)
+        result = flow(s, result.totp_counter)
+    return result
+
+
 def cmd_autologin() -> int:
     """Run by start.sh after prepare. Does nothing without credentials or when already logged in;
     logs a logged-out account back in; sets up an empty volume. Exit 1 on failure (start.sh
@@ -1779,7 +1802,7 @@ def cmd_autologin() -> int:
             print(banner)
         login_state["last_attempt"] = int(time.time())
         save_login_state(login_state)
-        result = flow(s, login_state.get("last_totp_counter"))
+        result = login_with_retries(flow, s, login_state.get("last_totp_counter"))
         stop_idrive_daemons()  # the login may start IDrive services; start.sh starts them itself
         record_login_result(login_state, result)
         if not result.ok and login_state.get("blocked"):

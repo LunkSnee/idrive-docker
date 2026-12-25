@@ -315,6 +315,13 @@ assert m.classify_failure("Failed to authenticate user \"server-1\".") == "crede
 # a passing server error (seen live) must be retried, not pause automated login for good
 assert m.classify_failure("Failed to authenticate user \"x\". Unable to connect to the server(404). Please try again.") == "error"
 assert m.classify_failure("RATE_LIMITER_BLOCKED") == "rate-limited"
+# connection errors are tried again at once, at most twice; anything else is not
+def tries(*results):
+    left = list(results); r = m.login_with_retries(lambda s, t: left.pop(0), None, None, 0)
+    return r.ok, len(results) - len(left)
+good, conn, cred = m.LoginResult(True), m.LoginResult(False, "error", connection_error=True), m.LoginResult(False, "credentials")
+assert tries(good, good) == (True, 1) and tries(conn, conn, good) == (True, 3)
+assert tries(conn, conn, conn, good) == (False, 3) and tries(cred, good) == (False, 1) and tries(conn, cred, good) == (False, 2)
 assert m.classify_failure("Connection timed out") == "error"
 st = {}
 m.record_login_result(st, m.LoginResult(False, "error", "network")); st["last_attempt"] = 1000
