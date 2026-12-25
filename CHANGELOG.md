@@ -6,6 +6,8 @@ Changes that matter to people running the image. Every build is listed under [Re
 
 **Most people have nothing to change.** With one volume or folder mounted at `/opt/IDriveForLinux/idriveIt`, pull the image and recreate the container as usual. Login, settings, backup sets, schedule and logs carry over from every earlier image (IDrive 3.11.0 to 3.17.3).
 
+The tags `3.18.0` and `3.18.0-r1` were published on 2026-12-25. `latest` moves to 3.18.0 about 7 days after IDrive's release of 2026-12-24.
+
 ### Check before upgrading
 
 | If you... | Then |
@@ -14,7 +16,10 @@ Changes that matter to people running the image. Every build is listed under [Re
 | mount `user_profile`, `user_profile/root` or the account folder separately | **Put the contents in the folder mounted at `/opt/IDriveForLinux/idriveIt` first,** and mount only that. The container stops with exit code 4 until then. |
 | mount something deeper inside the account folder (a tmpfs, a restore folder) | Change `user_profile/root/<account>/...` to `.config/idrive/<account>/...`. The container works either way, but the old mount has no effect and logs a warning. |
 | read IDrive's files with your own scripts or monitoring | Use the new paths below. |
+| mount a second volume at `/root/.config/idrive` | Remove that mount. It is not needed, and the container stops with exit code 4 when it is hidden by the config volume. |
 | run `/etc/idrivecron` or read `/etc/idrivecrontab.json` in the container | Both are gone. Use `idrive`, and `.config/idrive/idrivecrontab.json` on the volume. |
+
+With `restart: unless-stopped`, a container that stops with exit code 4 shows as `Restarting (4)` in `docker ps`. `docker logs idrive` says what to change. No backups run until then.
 
 ### Moved files
 

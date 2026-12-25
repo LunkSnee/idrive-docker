@@ -32,6 +32,16 @@ docker compose run --rm --no-deps --entrypoint tar idrive \
 docker compose up -d
 ```
 
+Without Compose:
+
+```bash
+docker stop idrive
+docker run --rm --volumes-from idrive --entrypoint tar ghcr.io/lunksnee/idrive-docker:3.18.0 \
+  -xzf /opt/IDriveForLinux/idriveIt/settings-before-3.18.tar.gz -C /opt/IDriveForLinux/idriveIt
+docker rm idrive
+# then your usual `docker run` command, with ghcr.io/lunksnee/idrive-docker:3.17.3
+```
+
 This restores the settings as they were at the upgrade. Job logs and IDrive's local file database are not in the archive; IDrive builds the database again. Without this step an older image starts as if it had never been set up. Nothing is lost, and starting the newer image again continues where it was. (With automated login configured, the older image would instead set the account up anew, without your schedule.) Going back to versions before 3.17.3 is not recommended: in a live test 3.11.0 started with the restored settings but made no new backup.
 
 **Upgrading again** after going back makes the older image's account the current one. The 3.18 data it replaces, with the job logs of that time, is kept in a `replaced-<date>` folder.
@@ -98,7 +108,7 @@ The image instead renames each item on the same volume. This takes no extra spac
 
 ## When the container refuses to start (exit code 4)
 
-Starting IDrive in these cases could lose the settings or silently run no backups. The log names the cause.
+Starting IDrive in these cases could lose the settings or silently run no backups. The log names the cause. With a restart policy such as `unless-stopped`, Docker keeps trying and `docker ps` shows `Restarting (4)`.
 
 | Message | What to do |
 |---|---|
