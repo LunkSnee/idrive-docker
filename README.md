@@ -193,7 +193,7 @@ IDrive's complete logs remain on the config volume (`.config/idrive/<account>/.t
 docker compose pull && docker compose up -d
 ```
 
-**To IDrive 3.18 from any older image:** the same two commands, with the same mount. IDrive 3.18 keeps its data in a new folder; the container moves your login, settings, schedule and logs there on the volume at the first start. If you mount anything inside `user_profile/`, change that path to `.config/idrive/` (without `root/`). [CHANGELOG.md](CHANGELOG.md) lists the few setups that need a change first, and which files you can delete later. To go back to 3.17.3 afterwards, first unpack the saved settings: see [docs/idrive-3.18.md](docs/idrive-3.18.md).
+**To IDrive 3.18 from any older image:** the same two commands, with the same mount. IDrive 3.18 keeps its data in a new folder; the container moves your login, settings, schedule and logs there on the volume at the first start. **Read [CHANGELOG.md](CHANGELOG.md) first if** the config folder is on an SMB or NFS share, or if you mount anything inside `user_profile/`. It lists the few setups that need a change, and which files you can delete later. To go back to 3.17.3 afterwards, first unpack the saved settings: see [docs/idrive-3.18.md](docs/idrive-3.18.md).
 
 **From images before automated login:** note that `docker-compose.yml` and `docker-compose-mounts.yml` were consolidated into [`compose.yaml`](compose.yaml), and the build context moved from `idrive/build/` to the repository root (`Dockerfile`).
 
@@ -211,7 +211,8 @@ docker compose pull && docker compose up -d
 | `RMSH is empty in CONFIGURATION_FILE` | Logins created by older IDrive releases lack `RMSH`, which IDrive `3.17.1+` validates; run `docker exec -it idrive idrive --login` once. |
 | Log says `automated login paused after: ...` | Fix the password, 2FA key, or setting and restart, or run `docker exec idrive idrive-init.py reset-login && docker restart idrive`. |
 | Container exited with code `3` | Expected when the watchdog restarts the container to recover a dropped session via automated login. |
-| Container exited with code `4` | The config volume cannot be used safely with IDrive 3.18 (for example an SMB share that cannot hold files owned by root). Nothing was started; the log says what to change, see [docs/idrive-3.18.md](docs/idrive-3.18.md#when-the-container-refuses-to-start-exit-code-4). |
+| Container exited with code `4`, or `docker ps` shows `Restarting (4)` | The config volume cannot be used safely with IDrive 3.18 (for example an SMB share that cannot hold files owned by root). Nothing was started; the log says what to change, see [docs/idrive-3.18.md](docs/idrive-3.18.md#when-the-container-refuses-to-start-exit-code-4). |
+| `Unable to connect to the server(404)` at login | IDrive 3.18.0 often gets this error. Try again; automated login does so by itself. |
 | `two-factor code was rejected` | Check `IDRIVE_TOTP_SECRET` and verify the host clock is NTP-synced. |
 
 ## The config volume
