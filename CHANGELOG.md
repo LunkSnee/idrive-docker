@@ -8,7 +8,7 @@ Changes that matter to people running the image. Every build is listed under [Re
 
 **On arm64, do not use `3.18.0-r1`:** its scheduled backups are canceled at once with `Failed to connect. Try again.` in the log, while the container stays healthy. `3.18.0-r2` fixes this. amd64 is not affected.
 
-The tags `3.18.0` and `3.18.0-r1` were published on 2026-12-25. `latest` moves to 3.18.0 about 7 days after IDrive's release of 2026-12-24.
+`3.18.0-r1` and `3.18.0-r2` were published on 2026-12-25. The tags `3.18.0` and, since 2026-12-26, `latest` point to `3.18.0-r2`.
 
 ### Check before upgrading
 
