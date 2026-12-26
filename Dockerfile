@@ -17,7 +17,6 @@ FROM scratch AS installer
 
 FROM debian:trixie-slim
 
-ARG TARGETPLATFORM
 ARG DEBIAN_FRONTEND=noninteractive
 
 # C.UTF-8 is built into Debian, so no locales package is needed for UTF-8 file names.
@@ -38,7 +37,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # - procps: `pgrep`, used by the health check.
 # - tzdata: so TZ works. nano: the editor IDrive opens for exclude lists.
 # - python3: runs docker/idrive-init.py.
-# - arm64 hosts run IDrive's 32-bit ARM build, which needs the armhf C library.
 # - apt-get upgrade: Debian security updates for the base image's own packages, which a new
 #   debian:trixie-slim only brings every few weeks.
 RUN apt-get update && \
@@ -46,12 +44,6 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl python3 tzdata \
         net-tools nano procps libpopt0 libexpat1 && \
-    if [ "${TARGETPLATFORM:-}" = "linux/arm64" ] || { [ -z "${TARGETPLATFORM:-}" ] && [ "$(uname -m)" = "aarch64" ]; }; then \
-        dpkg --add-architecture armhf && \
-        apt-get update && \
-        apt-get install -y --no-install-recommends libc6:armhf libpopt0:armhf && \
-        ln -sf /lib/ld-linux-armhf.so.3 /lib/ld-linux.so.3; \
-    fi && \
     rm -rf /var/lib/apt/lists/*
 
 # CI passes the current release's (cache-busted) URL; the default always points at the latest.
