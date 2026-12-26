@@ -6,9 +6,9 @@ Changes that matter to people running the image. Every build is listed under [Re
 
 **Most people have nothing to change.** With one volume or folder mounted at `/opt/IDriveForLinux/idriveIt`, pull the image and recreate the container as usual. Login, settings, backup sets, schedule and logs carry over from every earlier image (IDrive 3.11.0 to 3.17.3).
 
-**On arm64, do not use `3.18.0-r1`:** its scheduled backups are canceled at once with `Failed to connect. Try again.` in the log, while the container stays healthy. `3.18.0-r2` fixes this. amd64 is not affected.
+**On arm64, do not use `3.18.0-r1`, `3.17.3-r1` or `3.17.3-r2`:** scheduled backups are canceled at once with `Failed to connect. Try again.` in the log, while the container stays healthy. Backups started by hand work. `3.18.0-r2` and `3.17.3-r3` fix this. Older versions on arm64 were not tested and probably have the same fault. amd64 is not affected.
 
-The tags `3.18.0` and `3.18.0-r1` were published on 2026-12-25. `latest` moves to 3.18.0 about 7 days after IDrive's release of 2026-12-24.
+`3.18.0-r1` and `3.18.0-r2` were published on 2026-12-25. `latest` has been on 3.18.0 since 2026-12-26.
 
 ### Check before upgrading
 
@@ -53,6 +53,7 @@ Changing the tag alone is not enough: unpack `settings-before-3.18.tar.gz` first
 - The container stops with exit code 4, and says why, when starting IDrive could lose your settings.
 - Files in the config folder that belong to another user are given to `root` at each start.
 - A connection error during automated login is retried at once, then with growing pauses. Before, it paused automated login until you reset it. IDrive 3.18.0 often gets one: `Unable to connect to the server(404)`. If you log in by hand and see it, just try again.
+- From `3.18.0-r3`, the arm64 image has no 32-bit ARM libraries. All of IDrive's arm64 programs are 64-bit.
 - The image has no `/etc/machine-id`, because IDrive 3.18 would encrypt its settings for that one container.
 
 Details and a step-by-step comparison with 3.17.3: [docs/idrive-3.18.md](docs/idrive-3.18.md).
