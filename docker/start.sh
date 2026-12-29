@@ -24,6 +24,31 @@ if [ -n "${TZ:-}" ]; then
     fi
 fi
 
+# 0b. File watcher (CDP inotify client/server and continuous DB updates). IDrive starts these
+#     whenever the backup set is not empty, even with CDP disabled. An empty cdp.stop in the
+#     binary's folder is IDrive's own off switch: CDP client and server exit at start, the DB
+#     writer stays idle, and each backup rescans the backup set instead.
+FILE_WATCHER="${IDRIVE_FILE_WATCHER:-true}"
+CDP_STOP_FILE=/opt/IDriveForLinux/bin/cdp.stop
+case "$FILE_WATCHER" in
+    true)
+        if [ -f "$CDP_STOP_FILE" ] && ! mountpoint -q "$CDP_STOP_FILE" 2>/dev/null; then
+            rm -f "$CDP_STOP_FILE" 2>/dev/null || true
+        fi
+        ;;
+    false)
+        if [ ! -f "$CDP_STOP_FILE" ]; then
+            if ! : > "$CDP_STOP_FILE" 2>/dev/null; then
+                echo "WARNING: could not create $CDP_STOP_FILE (read-only file system?); mount an empty file there to disable the file watcher." >&2
+            fi
+        fi
+        if [ -f "$CDP_STOP_FILE" ]; then
+            echo "File watcher disabled (IDRIVE_FILE_WATCHER=false); CDP backups will not run and backups will rescan the backup set."
+        fi
+        ;;
+    *) echo "ERROR: IDRIVE_FILE_WATCHER must be true or false" >&2; exit 1 ;;
+esac
+
 IDRIVE_BIN=/opt/IDriveForLinux/bin/idrive
 CONFIG_VOLUME=/opt/IDriveForLinux/idriveIt
 PROFILE_ROOT=$CONFIG_VOLUME/.config/idrive   # IDrive's ~/.config/idrive

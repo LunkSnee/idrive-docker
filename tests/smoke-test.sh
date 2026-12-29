@@ -539,4 +539,32 @@ done
 if docker run --rm -e IDRIVE_LOG_LEVEL=loud "$IMAGE" >/dev/null 2>&1; then fail "invalid IDRIVE_LOG_LEVEL accepted"; fi
 echo "[14] IDRIVE_LOG_LEVEL: full shows all, info drops the bulk (watcher, backup set listing, debug), summary keeps new errors"
 
+# 15. IDRIVE_FILE_WATCHER=false creates cdp.stop so IDrive's CDP processes exit immediately.
+c="${RUN_ID}-nowatch"
+CONTAINERS+=("$c")
+vol="${RUN_ID}-nowatch"
+VOLUMES+=("$vol")
+docker volume create "$vol" >/dev/null
+docker run -d --name "$c" -e IDRIVE_FILE_WATCHER=false -v "$vol:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
+wait_file "$c" /opt/IDriveForLinux/idriveIt/cache/version || fail "nowatch: cache/version was not created"
+sleep 2
+docker exec "$c" bash -c '
+set -euo pipefail
+[ -f /opt/IDriveForLinux/bin/cdp.stop ] && [ ! -s /opt/IDriveForLinux/bin/cdp.stop ]
+/opt/IDriveForLinux/bin/idrive --cdp-client
+/opt/IDriveForLinux/bin/idrive --cdp-server
+' || fail "IDRIVE_FILE_WATCHER=false: cdp.stop missing or CDP commands did not exit immediately"
+logs_contain "$c" "File watcher disabled (IDRIVE_FILE_WATCHER=false)" || fail "no message when file watcher disabled"
+logs_contain "$c" "watcher=off" || fail "Summary line did not report watcher=off"
+docker rm -f "$c" >/dev/null
+c="${RUN_ID}-nowatch-ro"
+CONTAINERS+=("$c")
+docker run -d --name "$c" --read-only --tmpfs /tmp --tmpfs /run -e IDRIVE_FILE_WATCHER=false "$IMAGE" >/dev/null
+for _ in $(seq 1 20); do logs_contain "$c" "Starting IDrive CRON service" && break; sleep 0.5; done
+logs_contain "$c" "could not create /opt/IDriveForLinux/bin/cdp.stop" || fail "no warning for IDRIVE_FILE_WATCHER=false on read-only root"
+[ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "IDRIVE_FILE_WATCHER=false on read-only root stopped the container"
+docker rm -f "$c" >/dev/null
+if docker run --rm -e IDRIVE_FILE_WATCHER=maybe "$IMAGE" >/dev/null 2>&1; then fail "invalid IDRIVE_FILE_WATCHER accepted"; fi
+echo "[15] IDRIVE_FILE_WATCHER: false creates cdp.stop (CDP commands exit at once), read-only root warns, invalid values fail"
+
 echo "PASS: smoke test for $IMAGE"
