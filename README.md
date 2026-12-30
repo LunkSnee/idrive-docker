@@ -119,6 +119,7 @@ All settings are optional environment variables. With Compose, put them in `.env
 | `IDRIVE_ENCRYPTION_TYPE` | `DEFAULT` | First-time setup only: `DEFAULT` or `PRIVATE` (`PRIVATE` requires the key above). |
 | `IDRIVE_BACKUP_LOCATION` | container hostname | First-time setup only: device name in IDrive (1–64 chars `[A-Za-z0-9_-]`). Reuses an existing match or creates and renames a new one. |
 | `IDRIVE_WATCHDOG_INTERVAL` | `300` | Seconds between login checks while running; `0` turns the watchdog off. |
+| `IDRIVE_FILE_WATCHER` | `true` | Set to `false` to disable IDrive's real-time file watcher (`--cdp-server`, `--cdp-client`). Useful if idle CPU is high with CDP disabled; CDP backups cannot run and each backup rescans the backup set instead. `--db-writer-service` keeps running, without the watcher's changes to process. |
 
 The `_FILE` form reads the value from a file (such as a Docker secret) and is recommended: plain environment variables can be read by anyone who can run `docker inspect`. Either way, the container unsets plain variables before starting IDrive's background daemon.
 
@@ -213,6 +214,7 @@ docker compose pull && docker compose up -d
 | Container exited with code `3` | Expected when the watchdog restarts the container to recover a dropped session via automated login. |
 | Container exited with code `4`, or `docker ps` shows `Restarting (4)` | The config volume cannot be used safely with IDrive 3.18 (for example an SMB share that cannot hold files owned by root). Nothing was started; the log says what to change, see [docs/idrive-3.18.md](docs/idrive-3.18.md#when-the-container-refuses-to-start-exit-code-4). |
 | `Unable to connect to the server(404)` at login | IDrive 3.18.0 often gets this error. Try again; automated login does so by itself. |
+| High idle CPU from `--cdp-server`, `--cdp-client`, or `--db-writer-service` | IDrive starts its file watcher whenever the backup set is non-empty, even when CDP is disabled. Set `IDRIVE_FILE_WATCHER=false` (or, with a `--read-only` root filesystem, mount an empty file at `/opt/IDriveForLinux/bin/cdp.stop:ro`). CDP backups will not run and each scheduled backup will rescan the backup set instead. `--db-writer-service` keeps running and may first work through changes that are already queued. |
 | `two-factor code was rejected` | Check `IDRIVE_TOTP_SECRET` and verify the host clock is NTP-synced. |
 
 ## The config volume

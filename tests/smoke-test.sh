@@ -84,6 +84,7 @@ idrive-init.py healthcheck
 echo "[3] Fresh volume: service running, volume populated, TZ applied (also without TZ), healthy while waiting for setup"
 if logs_contain "$c" "anonymous Docker volume"; then fail "anonymous-volume warning on a named volume"; fi
 logs_contain "$c" "tz=America/New_York local_time=" || fail "the [init] Summary line does not show the time zone"
+logs_contain "$c" "watcher=on" || fail "the [init] Summary line did not report watcher=on by default"
 c="${RUN_ID}-anon"
 CONTAINERS+=("$c")
 docker run -d --name "$c" "$IMAGE" >/dev/null   # nothing mounted: Docker uses an anonymous volume
@@ -538,5 +539,48 @@ for level in full info summary; do
 done
 if docker run --rm -e IDRIVE_LOG_LEVEL=loud "$IMAGE" >/dev/null 2>&1; then fail "invalid IDRIVE_LOG_LEVEL accepted"; fi
 echo "[14] IDRIVE_LOG_LEVEL: full shows all, info drops the bulk (watcher, backup set listing, debug), summary keeps new errors"
+
+# 15. IDRIVE_FILE_WATCHER=false creates cdp.stop, which keeps IDrive from starting its CDP server and
+#     client. They only start for an account with a backup set, so seed one, and start IDrive's
+#     watcher service with the setting on (the control) and off.
+for watcher in true false; do
+    c="${RUN_ID}-watch-$watcher"
+    CONTAINERS+=("$c")
+    VOLUMES+=("$c")
+    docker volume create "$c" >/dev/null
+    seed_account "$c" 1 ACTIVE ""
+    docker run -d --name "$c" -e IDRIVE_FILE_WATCHER="$watcher" -v "$c:/opt/IDriveForLinux/idriveIt" "$IMAGE" >/dev/null
+    for _ in $(seq 1 60); do logs_contain "$c" "Tailing authenticated user log" && break; sleep 0.5; done
+    docker exec "$c" bash -c "$enc"'
+set -euo pipefail
+mkdir -p /source/1 && echo test > /source/1/file.txt
+b=/opt/IDriveForLinux/idriveIt/.config/idrive/smokeuser/Backup/DefaultBackupSet
+mkdir -p "$b" && enc /source/1/ "$b/BackupsetFile.enc" && [ -s "$b/BackupsetFile.enc" ]' || fail "file watcher: could not write a backup set"
+    docker exec -d "$c" /opt/IDriveForLinux/bin/idrive --utilities --watcher-service
+done
+on="${RUN_ID}-watch-true"
+off="${RUN_ID}-watch-false"
+for _ in $(seq 1 60); do
+    logs_contain "$on" "CDP client started" && logs_contain "$off" "Unable to start CDP client server" && break
+    sleep 1
+done
+for proc in server client; do
+    logs_contain "$on" "CDP $proc started" || fail "IDRIVE_FILE_WATCHER=true: the CDP $proc did not start, so this test proves nothing"
+    if logs_contain "$off" "CDP $proc started"; then fail "IDRIVE_FILE_WATCHER=false: the CDP $proc started"; fi
+done
+logs_contain "$off" "Unable to start CDP client server" || fail "IDRIVE_FILE_WATCHER=false: IDrive's watcher service did not try to start CDP"
+docker exec "$off" bash -c 'f=/opt/IDriveForLinux/bin/cdp.stop; [ -f "$f" ] && [ ! -s "$f" ]' || fail "IDRIVE_FILE_WATCHER=false: no empty cdp.stop"
+logs_contain "$off" "File watcher disabled (IDRIVE_FILE_WATCHER=false)" || fail "no message when file watcher disabled"
+logs_contain "$off" "watcher=off" || fail "Summary line did not report watcher=off"
+docker rm -f "$on" "$off" >/dev/null
+c="${RUN_ID}-nowatch-ro"
+CONTAINERS+=("$c")
+docker run -d --name "$c" --read-only --tmpfs /tmp --tmpfs /run -e IDRIVE_FILE_WATCHER=false "$IMAGE" >/dev/null
+for _ in $(seq 1 20); do logs_contain "$c" "Starting IDrive CRON service" && break; sleep 0.5; done
+logs_contain "$c" "could not create /opt/IDriveForLinux/bin/cdp.stop" || fail "no warning for IDRIVE_FILE_WATCHER=false on read-only root"
+[ "$(docker inspect --format '{{.State.Running}}' "$c")" = true ] || fail "IDRIVE_FILE_WATCHER=false on read-only root stopped the container"
+docker rm -f "$c" >/dev/null
+if docker run --rm -e IDRIVE_FILE_WATCHER=maybe "$IMAGE" >/dev/null 2>&1; then fail "invalid IDRIVE_FILE_WATCHER accepted"; fi
+echo "[15] IDRIVE_FILE_WATCHER: false keeps the CDP server and client from starting (true starts them), read-only root warns, invalid values fail"
 
 echo "PASS: smoke test for $IMAGE"
