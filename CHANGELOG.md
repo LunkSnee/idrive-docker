@@ -2,6 +2,10 @@
 
 Changes that matter to people running the image. Every build is listed under [Releases](https://github.com/LunkSnee/idrive-docker/releases).
 
+## New setting: `IDRIVE_FILE_WATCHER`
+
+`IDRIVE_FILE_WATCHER=false` turns off IDrive's file watcher, which can use a lot of CPU between backups. IDrive runs it whenever the backup set is not empty, even with Continuous Data Protection (CDP) disabled. With it off, CDP backups do not run and each scheduled backup rescans the backup set. The default is `true`: nothing changes unless you set it.
+
 ## IDrive 3.18.0
 
 **Most people have nothing to change.** With one volume or folder mounted at `/opt/IDriveForLinux/idriveIt`, pull the image and recreate the container as usual. Login, settings, backup sets, schedule and logs carry over from every earlier image (IDrive 3.11.0 to 3.17.3).

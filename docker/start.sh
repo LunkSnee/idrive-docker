@@ -26,8 +26,8 @@ fi
 
 # 0b. File watcher (CDP inotify client/server and continuous DB updates). IDrive starts these
 #     whenever the backup set is not empty, even with CDP disabled. An empty cdp.stop in the
-#     binary's folder is IDrive's own off switch: CDP client and server exit at start, the DB
-#     writer stays idle, and each backup rescans the backup set instead.
+#     binary's folder is IDrive's own off switch: CDP client and server exit at start and
+#     each backup rescans the backup set instead. The DB writer still runs, for those scans.
 CDP_STOP_FILE=/opt/IDriveForLinux/bin/cdp.stop
 case "${IDRIVE_FILE_WATCHER:-true}" in
     true) ;;
