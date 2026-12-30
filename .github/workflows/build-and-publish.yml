@@ -11,6 +11,8 @@ name: Build and Publish
 #            move :latest once the release is old enough (LATEST_MIN_AGE_DAYS)
 
 on:
+  # Workflow-only edits (such as Dependabot action bumps) are still built and tested on pull
+  # requests below, but do not publish a new image on push to main.
   push:
     branches: [main]
     paths:
@@ -19,7 +21,6 @@ on:
       - "docker/**"
       - "scripts/**"
       - "tests/**"
-      - ".github/workflows/build-and-publish.yml"
   # Every pull request that touches the image is built and tested, never pushed
   # (no branch filter, so stacked PRs are tested too).
   pull_request:
