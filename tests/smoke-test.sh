@@ -84,6 +84,7 @@ idrive-init.py healthcheck
 echo "[3] Fresh volume: service running, volume populated, TZ applied (also without TZ), healthy while waiting for setup"
 if logs_contain "$c" "anonymous Docker volume"; then fail "anonymous-volume warning on a named volume"; fi
 logs_contain "$c" "tz=America/New_York local_time=" || fail "the [init] Summary line does not show the time zone"
+logs_contain "$c" "watcher=on" || fail "the [init] Summary line did not report watcher=on by default"
 c="${RUN_ID}-anon"
 CONTAINERS+=("$c")
 docker run -d --name "$c" "$IMAGE" >/dev/null   # nothing mounted: Docker uses an anonymous volume
@@ -551,8 +552,8 @@ sleep 2
 docker exec "$c" bash -c '
 set -euo pipefail
 [ -f /opt/IDriveForLinux/bin/cdp.stop ] && [ ! -s /opt/IDriveForLinux/bin/cdp.stop ]
-/opt/IDriveForLinux/bin/idrive --cdp-client
-/opt/IDriveForLinux/bin/idrive --cdp-server
+timeout 10 /opt/IDriveForLinux/bin/idrive --cdp-client
+timeout 10 /opt/IDriveForLinux/bin/idrive --cdp-server
 ' || fail "IDRIVE_FILE_WATCHER=false: cdp.stop missing or CDP commands did not exit immediately"
 logs_contain "$c" "File watcher disabled (IDRIVE_FILE_WATCHER=false)" || fail "no message when file watcher disabled"
 logs_contain "$c" "watcher=off" || fail "Summary line did not report watcher=off"

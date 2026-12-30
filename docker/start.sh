@@ -28,19 +28,14 @@ fi
 #     whenever the backup set is not empty, even with CDP disabled. An empty cdp.stop in the
 #     binary's folder is IDrive's own off switch: CDP client and server exit at start, the DB
 #     writer stays idle, and each backup rescans the backup set instead.
-FILE_WATCHER="${IDRIVE_FILE_WATCHER:-true}"
 CDP_STOP_FILE=/opt/IDriveForLinux/bin/cdp.stop
-case "$FILE_WATCHER" in
-    true)
-        if [ -f "$CDP_STOP_FILE" ] && ! mountpoint -q "$CDP_STOP_FILE" 2>/dev/null; then
-            rm -f "$CDP_STOP_FILE" 2>/dev/null || true
-        fi
-        ;;
+case "${IDRIVE_FILE_WATCHER:-true}" in
+    true) ;;
     false)
-        if [ ! -f "$CDP_STOP_FILE" ]; then
-            if ! : > "$CDP_STOP_FILE" 2>/dev/null; then
-                echo "WARNING: could not create $CDP_STOP_FILE (read-only file system?); mount an empty file there to disable the file watcher." >&2
-            fi
+        if [ -d "$CDP_STOP_FILE" ]; then
+            echo "WARNING: $CDP_STOP_FILE is a directory, not a file; IDrive will ignore it and keep the file watcher running." >&2
+        elif [ ! -f "$CDP_STOP_FILE" ] && ! : > "$CDP_STOP_FILE" 2>/dev/null; then
+            echo "WARNING: could not create $CDP_STOP_FILE (read-only file system?); mount an empty file there to disable the file watcher." >&2
         fi
         if [ -f "$CDP_STOP_FILE" ]; then
             echo "File watcher disabled (IDRIVE_FILE_WATCHER=false); CDP backups will not run and backups will rescan the backup set."
